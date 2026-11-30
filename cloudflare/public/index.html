@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Bradel.X · Parceiros Starlink</title>
-<link rel="stylesheet" href="/static/styles.css?v=202611251710">
+<link rel="stylesheet" href="/static/styles.css?v=202611301200">
 </head>
 <body>
 
@@ -28,6 +28,7 @@
     <button id="tab-followup" onclick="App.view('followup')" data-tip="Agenda de contatos: o que está vencido, o que fazer hoje e quais prospects esfriaram.">Follow-up</button>
     <button id="tab-prospec" onclick="App.view('prospec')" data-tip="Busca na web (Google Maps e redes sociais) potenciais parceiros por região — Starlink, antenas via satélite (VSAT/KU) e segurança eletrônica — e os traz para a base.">Prospecção</button>
     <button id="tab-produtividade" onclick="App.view('produtividade')" data-tip="Parceiros que efetivamente venderam: ranking por volume de vendas, distribuição por estado e consultor. Mesma base do Mapa e do Follow-up. Inclui o funil detalhado do Power BI.">Produtividade</button>
+    <button id="tab-rota" onclick="App.view('rota')" data-tip="Painel da operação de campo: acompanhe em tempo real os credenciamentos dos 5 consultores ao longo dos dias úteis, com metas individuais e coletivas. Monitora os dados existentes — não cria cadastros.">Rota</button>
     <button id="tab-gerencial" hidden onclick="App.view('gerencial')" data-tip="Produtividade comercial da equipe: quantas atualizações cada colaborador fez por dia. Acesso restrito.">Gerencial</button>
     <button id="tab-concil" hidden onclick="App.view('concil')" data-tip="Conciliação de parceiros duplicados: pares de fichas (Formulário × VSM) prováveis de serem o mesmo parceiro, para aprovar a fusão ou rejeitar. Acesso restrito.">Conciliação</button>
   </nav>
@@ -142,6 +143,9 @@
 
   <!-- ===================== VISÃO PRODUTIVIDADE ===================== -->
   <div class="view-produtividade hidden" id="view-produtividade"></div>
+
+  <!-- ===================== VISÃO ROTA (operação de campo) ===================== -->
+  <div class="view-rota hidden" id="view-rota"></div>
 
   <!-- ===================== VISÃO FOLLOW-UP ===================== -->
   <div class="view-followup hidden" id="view-followup">
@@ -284,6 +288,6 @@
 <!-- Toast -->
 <div class="toast" id="toast"></div>
 
-<script src="/static/app.js?v=202611251710"></script>
+<script src="/static/app.js?v=202611301200"></script>
 </body>
 </html>

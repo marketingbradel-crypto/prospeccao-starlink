@@ -4036,6 +4036,10 @@ app.post("/api/sync/ingest", async (c) => {
       detalhe: (r.erros || []).slice(0, 20).join(" | "),
     };
     await gravarSyncRun(db, run);
+    // Aba ROTA: apos cada import bem-sucedido, reconcilia o log de credenciamentos
+    // (registra os id_vsm que apareceram/mudaram neste sync — "novos do dia"). E
+    // aditivo e nao toca no fluxo de credenciamento; falha aqui nao derruba o sync.
+    try { await sincronizarLogRota(db); } catch (_e) { /* best-effort */ }
     await registrarAuditoria(c, { acao: "sync_import", origem: "sistema", depois: run.mensagem });
     return c.json({ ...run, erros: r.erros });
   } catch (ex: any) {
@@ -4087,6 +4091,230 @@ app.get("/api/sync/runs", async (c) => {
   const { results } = await db.prepare(
     "SELECT * FROM sync_runs ORDER BY id DESC LIMIT ?").bind(lim).all<Row>();
   return c.json(results ?? []);
+});
+
+// ==========================================================================
+// ABA ROTA — painel de produtividade da operacao de campo (credenciamentos).
+// Camada de MONITORAMENTO sobre os dados existentes: um credenciamento valido =
+// ficha com id_vsm atribuido; o dia = data_cred (planilha) ou detectado_em (sync).
+// Nao cria cadastro paralelo, nao duplica (dedup por id_vsm) e nao altera o fluxo.
+// ==========================================================================
+
+// Garante a tabela do log (idempotente; espelha a migration 0025).
+async function ensureRotaLog(db: D1Database): Promise<void> {
+  await db.prepare(
+    `CREATE TABLE IF NOT EXISTS rota_credenciamentos (
+       id INTEGER PRIMARY KEY AUTOINCREMENT,
+       id_vsm TEXT UNIQUE, empresa_id INTEGER, responsavel TEXT,
+       uf TEXT, cidade TEXT, microrregiao TEXT, nome TEXT,
+       data_cred TEXT, detectado_em TEXT, criado_em TEXT)`
+  ).run();
+  await db.prepare("CREATE INDEX IF NOT EXISTS idx_rotacred_det ON rota_credenciamentos(detectado_em)").run();
+  await db.prepare("CREATE INDEX IF NOT EXISTS idx_rotacred_emp ON rota_credenciamentos(empresa_id)").run();
+}
+
+// Reconcilia o log: todo parceiro com id_vsm que ainda nao esta logado entra UMA
+// vez (dedup por id_vsm normalizado). No PRIMEIRO povoamento (log vazio = backfill)
+// usa a data de criacao da ficha quando nao ha data_cred, para NAO empilhar todo o
+// historico no dia do deploy; nas execucoes seguintes, um id_vsm novo sem data_cred
+// recebe "hoje" (dia em que o sync/painel o viu pela 1a vez). Idempotente e barato.
+async function sincronizarLogRota(db: D1Database): Promise<number> {
+  await ensureRotaLog(db);
+  const cnt = await db.prepare("SELECT COUNT(*) AS n FROM rota_credenciamentos").first<Row>();
+  const backfill = !cnt || Number(cnt.n) === 0;
+  const logados = await db.prepare("SELECT id_vsm FROM rota_credenciamentos").all<Row>();
+  const vistos = new Set<string>();
+  for (const r of logados.results ?? []) { const v = normIdVsm(r.id_vsm); if (v) vistos.add(v); }
+  const { results } = await db.prepare(
+    "SELECT id, id_vsm, responsavel, uf, cidade, microrregiao, nome_fantasia, razao_social, data_cred, criado_em, data_cadastro FROM empresas WHERE TRIM(COALESCE(id_vsm,'')) <> ''"
+  ).all<Row>();
+  const hojeS = hoje();
+  const novas = new Set<string>();
+  const stmts: D1PreparedStatement[] = [];
+  for (const e of results ?? []) {
+    const v = normIdVsm(e.id_vsm);
+    if (!v || vistos.has(v) || novas.has(v)) continue;
+    novas.add(v);
+    const dc = String(e.data_cred ?? "").trim().slice(0, 10);
+    const dia = dc || (backfill ? String(e.criado_em ?? e.data_cadastro ?? "").slice(0, 10) : hojeS);
+    const nome = String(e.nome_fantasia ?? "").trim() || String(e.razao_social ?? "").trim() || "(sem nome)";
+    stmts.push(db.prepare(
+      `INSERT OR IGNORE INTO rota_credenciamentos
+         (id_vsm, empresa_id, responsavel, uf, cidade, microrregiao, nome, data_cred, detectado_em, criado_em)
+       VALUES (?,?,?,?,?,?,?,?,?,?)`
+    ).bind(
+      v, Number(e.id), (e.responsavel ?? null) as any,
+      (String(e.uf ?? "").toUpperCase() || null) as any, (e.cidade ?? null) as any,
+      (e.microrregiao ?? null) as any, nome, (dc || null) as any, (dia || null) as any, agora()
+    ));
+  }
+  for (let i = 0; i < stmts.length; i += 50) {
+    try { await db.batch(stmts.slice(i, i + 50)); }
+    catch { for (const s of stmts.slice(i, i + 50)) { try { await s.run(); } catch { /* ignora duplicata */ } } }
+  }
+  return stmts.length;
+}
+
+// Config da operacao (periodo) — guardada em meta.rota_config = {inicio, dias}.
+type RotaConfig = { inicio: string; dias: number };
+async function getRotaConfig(db: D1Database): Promise<RotaConfig> {
+  let inicio = "", dias = 10;
+  try {
+    const raw = await metaGet(db, "rota_config");
+    if (raw) { const o = JSON.parse(raw); if (o && typeof o === "object") { inicio = String(o.inicio || ""); dias = Number(o.dias) || 10; } }
+  } catch { /* usa default */ }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(inicio)) inicio = hoje();
+  dias = Math.min(60, Math.max(1, dias));
+  return { inicio, dias };
+}
+
+// Dia da semana (0=domingo) de "YYYY-MM-DD" em horario de Brasilia.
+function diaDaSemanaBRT(diaISO: string): number {
+  return new Date(diaISO + "T12:00:00-03:00").getUTCDay();
+}
+// Soma n dias de calendario a "YYYY-MM-DD" (BRT), devolve "YYYY-MM-DD".
+function somaDias(diaISO: string, n: number): string {
+  return FMT_DIA.format(new Date(Date.parse(diaISO + "T12:00:00-03:00") + n * 86400000));
+}
+// Gera a lista dos N dias UTEIS da operacao a partir de `inicio` (inclusive),
+// pulando domingos (sabado CONTA, por decisao da operacao). Devolve ["YYYY-MM-DD"].
+function diasUteisOperacao(inicio: string, n: number): string[] {
+  const dias: string[] = [];
+  let cur = inicio, guarda = 0;
+  while (dias.length < n && guarda < 400) {
+    if (diaDaSemanaBRT(cur) !== 0) dias.push(cur); // 0 = domingo => pula
+    cur = somaDias(cur, 1); guarda += 1;
+  }
+  return dias;
+}
+
+// GET /api/rota — tudo pronto para o painel: config, agregados gerais, por
+// consultor e por dia. Reconcilia o log antes (reflete credenciamentos novos).
+app.get("/api/rota", async (c) => {
+  const db = c.env.DB;
+  try { await sincronizarLogRota(db); } catch (_e) { /* best-effort: nao quebra o painel */ }
+
+  const cfg = await getRotaConfig(db);
+  const META_IND_DIA = L.META_DIA_CONSULTOR;                 // 5
+  const equipe = L.EQUIPE_ROTA;                              // 5 consultores
+  const metaDiaEquipe = META_IND_DIA * equipe.length;        // 25
+  const metaIndividual = META_IND_DIA * cfg.dias;            // 50/55/60
+  const metaTotal = metaDiaEquipe * cfg.dias;               // 250/275/300
+
+  const dias = diasUteisOperacao(cfg.inicio, cfg.dias);
+  const fim = dias[dias.length - 1] || cfg.inicio;
+  const diaSet = new Set(dias);
+  const idxDoDia = new Map<string, number>();
+  dias.forEach((d, i) => idxDoDia.set(d, i));
+  const hojeS = hoje();
+
+  // Posicao na operacao (so dias uteis). diasDecorridos = uteis com data <= hoje
+  // (inclui hoje se for util); concluidos = uteis com data < hoje.
+  const diasDecorridos = dias.filter((d) => d <= hojeS).length;
+  const concluidos = dias.filter((d) => d < hojeS).length;
+  const restantes = Math.max(0, cfg.dias - concluidos);
+  const diaAtual = hojeS < cfg.inicio ? 0 : Math.min(cfg.dias, Math.max(diasDecorridos, 0));
+  const divisorMedia = Math.max(1, diasDecorridos);
+
+  // Log + ficha atual (responsavel/uf/cidade/nome vem do estado ATUAL da ficha
+  // quando ha empresa_id; senao do que foi gravado na deteccao). Dia = data_cred
+  // (planilha) senao detectado_em.
+  const { results: logRows } = await db.prepare(
+    `SELECT r.id_vsm, r.empresa_id, r.detectado_em,
+            COALESCE(NULLIF(TRIM(e.data_cred),''), r.data_cred) AS data_cred,
+            COALESCE(e.responsavel, r.responsavel) AS responsavel,
+            COALESCE(e.uf, r.uf) AS uf, COALESCE(e.cidade, r.cidade) AS cidade,
+            COALESCE(NULLIF(TRIM(e.nome_fantasia),''), NULLIF(TRIM(e.razao_social),''), r.nome) AS nome
+       FROM rota_credenciamentos r
+       LEFT JOIN empresas e ON e.id = r.empresa_id`
+  ).all<Row>();
+
+  // Estruturas por consultor e por dia (apenas a EQUIPE da operacao, na janela).
+  const porConsultor = new Map<string, { realizados: number; porDia: Record<string, number> }>();
+  for (const nome of equipe) porConsultor.set(nome, { realizados: 0, porDia: {} });
+  const porDia: Record<string, number> = {};
+  for (const d of dias) porDia[d] = 0;
+  let realizados = 0, foraEquipe = 0, semData = 0;
+
+  for (const r of logRows ?? []) {
+    const resp = String(r.responsavel ?? "").trim();
+    if (!equipe.includes(resp)) { // credenciamento de quem nao e da operacao
+      const diaC = String(r.data_cred ?? "").trim().slice(0, 10) || String(r.detectado_em ?? "").trim().slice(0, 10);
+      if (diaSet.has(diaC)) foraEquipe += 1;
+      continue;
+    }
+    const dia = String(r.data_cred ?? "").trim().slice(0, 10) || String(r.detectado_em ?? "").trim().slice(0, 10);
+    if (!dia) { semData += 1; continue; }
+    if (!diaSet.has(dia)) continue; // fora da janela da operacao
+    realizados += 1;
+    porDia[dia] += 1;
+    const pc = porConsultor.get(resp)!;
+    pc.realizados += 1;
+    pc.porDia[dia] = (pc.porDia[dia] || 0) + 1;
+  }
+
+  const consultores = equipe.map((nome) => {
+    const pc = porConsultor.get(nome)!;
+    return {
+      nome,
+      realizados: pc.realizados,
+      meta: metaIndividual,
+      progresso: metaIndividual ? Math.round((1000 * pc.realizados) / metaIndividual) / 10 : 0,
+      faltam: Math.max(0, metaIndividual - pc.realizados),
+      media_diaria: Math.round((10 * pc.realizados) / divisorMedia) / 10,
+      por_dia: pc.porDia,
+    };
+  }).sort((a, b) => b.realizados - a.realizados);
+
+  const linhaDias = dias.map((d, i) => {
+    const n = porDia[d] || 0;
+    const status = n >= metaDiaEquipe ? "atingido" : (n > 0 ? "parcial" : "nao");
+    return {
+      dia: d, indice: i + 1, label: `Dia ${i + 1}`,
+      total: n, meta: metaDiaEquipe,
+      progresso: metaDiaEquipe ? Math.round((1000 * n) / metaDiaEquipe) / 10 : 0,
+      status, futuro: d > hojeS, hoje: d === hojeS,
+      por_consultor: equipe.map((nome) => ({ nome, total: porConsultor.get(nome)!.porDia[d] || 0 })),
+    };
+  });
+
+  return c.json({
+    config: { inicio: cfg.inicio, dias: cfg.dias, fim },
+    equipe, meta_individual_dia: META_IND_DIA, meta_dia_equipe: metaDiaEquipe,
+    meta_individual: metaIndividual, meta_total: metaTotal,
+    realizados,
+    progresso: metaTotal ? Math.round((1000 * realizados) / metaTotal) / 10 : 0,
+    faltam: Math.max(0, metaTotal - realizados),
+    excedente: Math.max(0, realizados - metaTotal),
+    media_diaria: Math.round((10 * realizados) / divisorMedia) / 10,
+    ritmo_esperado: diaAtual * metaDiaEquipe,
+    dia_atual: diaAtual, dias_decorridos: diasDecorridos,
+    dias_concluidos: concluidos, dias_restantes: restantes,
+    iniciada: hojeS >= cfg.inicio, encerrada: hojeS > fim,
+    fora_equipe: foraEquipe, sem_data: semData,
+    consultores, dias_linha: linhaDias,
+  });
+});
+
+// GET /api/rota/config — periodo atual (para a UI pre-preencher os campos).
+app.get("/api/rota/config", async (c) => {
+  const cfg = await getRotaConfig(c.env.DB);
+  return c.json({ ...cfg, meta_total: cfg.dias * L.META_DIA_CONSULTOR * L.EQUIPE_ROTA.length });
+});
+
+// PUT /api/rota/config — define o periodo da operacao (data de inicio + nº de dias
+// uteis). So gestao (admin ou acesso gerencial): evita um consultor mexer sem querer.
+app.put("/api/rota/config", async (c) => {
+  if (!(await temPermGerencial(c))) {
+    return c.json({ erro: "Apenas a gestão (acesso gerencial) pode configurar o período da operação." }, 403);
+  }
+  const b = await jsonBody(c);
+  const inicio = String(b.inicio ?? "").trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(inicio)) return c.json({ erro: "Informe a data de início no formato AAAA-MM-DD." }, 400);
+  const dias = Math.min(60, Math.max(1, intDe(b.dias) || 10));
+  await metaSet(c.env.DB, "rota_config", JSON.stringify({ inicio, dias }));
+  await registrarAuditoria(c, { acao: "rota_config", campo: "periodo", depois: `${inicio} · ${dias} dias úteis` });
+  return c.json({ inicio, dias, meta_total: dias * L.META_DIA_CONSULTOR * L.EQUIPE_ROTA.length });
 });
 
 // --------------------------------------------------------------------------

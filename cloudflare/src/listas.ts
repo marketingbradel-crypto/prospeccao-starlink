@@ -95,6 +95,13 @@ export const CANAIS = ["Varejo (ex.: Fujioka, Gazin...)", "Alaide", "Bradel", "O
 // Responsaveis (equipe de prospeccao)
 export const RESPONSAVEIS = ["Leandro", "Ronaldo", "Luis Carlos", "Mateus", "Sunamita", "Elionay", "Alessandra", "Marcio Daniel"];
 
+// Equipe da operacao de campo da aba ROTA (5 consultores). Sao valores de
+// empresas.responsavel. O painel ROTA soma os credenciamentos (id_vsm atribuido)
+// destes 5 na janela da operacao; a meta coletiva = len * META_DIA_CONSULTOR * dias.
+export const EQUIPE_ROTA = ["Ronaldo", "Leandro", "Mateus", "Luis Carlos", "Marcio Daniel"];
+// Meta diaria de credenciamentos por consultor (individual). Coletiva = 5 x isto.
+export const META_DIA_CONSULTOR = 5;
+
 // Mapa login (username) -> responsavel (carteira). Define quem, ao entrar, ja abre
 // o Follow-up filtrado pela propria carteira E fica restrito a ela (backend trava).
 // So estes 4 consultores sao restritos; todo o resto ve a base inteira (ver

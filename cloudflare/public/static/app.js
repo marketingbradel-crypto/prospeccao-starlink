@@ -47,7 +47,7 @@ const App = (() => {
   // navegador). O hash da URL é a rota canônica (respeita links diretos e o
   // refresh); o localStorage guarda a última navegação da sessão, usado quando
   // não há hash (acesso à URL "pelada" / nova sessão).
-  const NAV_TABS = ["mapa", "painel", "followup", "prospec", "produtividade", "gerencial", "concil"];
+  const NAV_TABS = ["mapa", "painel", "followup", "prospec", "produtividade", "rota", "gerencial", "concil"];
   const NAV_LS = "nav:v1";
   let navTab = "mapa";       // aba atualmente ativa (fonte do que persistimos)
   let navReady = false;      // só persiste depois que a restauração inicial terminou
@@ -1546,9 +1546,9 @@ const App = (() => {
     if (v === "gerencial" && !(ME && (ME.perm_gerencial || ME.admin))) v = "mapa";
     // Conciliação: mesmo acesso do Gerencial (admin ou permissão gerencial).
     if (v === "concil" && !(ME && (ME.perm_gerencial || ME.admin))) v = "mapa";
-    const views = { mapa: "view-mapa", painel: "view-painel", followup: "view-followup", prospec: "view-prospec", produtividade: "view-produtividade", gerencial: "view-gerencial", concil: "view-concil" };
+    const views = { mapa: "view-mapa", painel: "view-painel", followup: "view-followup", prospec: "view-prospec", produtividade: "view-produtividade", rota: "view-rota", gerencial: "view-gerencial", concil: "view-concil" };
     Object.entries(views).forEach(([k, id]) => { const el = $(id); if (el) el.classList.toggle("hidden", k !== v); });
-    ["mapa", "painel", "followup", "prospec", "produtividade", "gerencial", "concil"].forEach(k => { const t = $("tab-" + k); if (t) t.classList.toggle("on", k === v); });
+    ["mapa", "painel", "followup", "prospec", "produtividade", "rota", "gerencial", "concil"].forEach(k => { const t = $("tab-" + k); if (t) t.classList.toggle("on", k === v); });
     // Barra de KPIs: filtrada no Mapa (acompanha a lista), global nas demais abas.
     // Os cálculos seguem rodando (dados intactos); apenas escondemos a barra nas
     // abas em que ela não deve aparecer — alteração puramente visual.
@@ -1557,11 +1557,12 @@ const App = (() => {
     else renderKPIsGlobal();
     // Oculta o cabeçalho de indicadores nestas abas (visual apenas): Dashboard,
     // Follow-up, Prospecção, Gerencial e Conciliação. Permanece no Mapa.
-    const KPI_OCULTO = ["painel", "followup", "prospec", "produtividade", "gerencial", "concil"];
+    const KPI_OCULTO = ["painel", "followup", "prospec", "produtividade", "rota", "gerencial", "concil"];
     if ($("kpibar")) $("kpibar").hidden = KPI_OCULTO.includes(v);
     if (v === "followup") carregarFollowUp();
     if (v === "prospec") initProspec();
     if (v === "produtividade") renderProdutividade();
+    if (v === "rota") renderRota();
     if (v === "gerencial") carregarGerencial();
     if (v === "concil") carregarConciliacao();
     fecharNav();  // fecha o menu móvel ao trocar de aba
@@ -2001,7 +2002,223 @@ const App = (() => {
     toast(`${ord.length} instalador(es) exportado(s).`);
   }
 
-  // ==================== GERENCIAL (produtividade comercial) ====================
+  // ==================== ROTA (operação de campo — credenciamentos) ====================
+  // Painel de MONITORAMENTO dos 5 consultores durante a operação de campo. Um
+  // credenciamento = ficha com ID VSM atribuído (ver /api/rota no backend); o dia
+  // vem de data_cred ou da detecção no sync. NÃO cria cadastro nem toca no fluxo.
+  // Tudo vem pronto de GET /api/rota; esta camada só desenha. A gestão (acesso
+  // gerencial) configura o período (data de início + nº de dias úteis).
+  let ROTA = null;             // último payload de /api/rota
+  let rotaDiaAberto = null;    // dia (YYYY-MM-DD) expandido no acompanhamento diário
+
+  const rInt = (n) => String(Math.round(Number(n) || 0));
+  const rNum = (n) => String(Math.round((Number(n) || 0) * 10) / 10).replace(".", ",");  // 1 casa, vírgula
+  const rPct = (n) => String(Math.round((Number(n) || 0) * 10) / 10).replace(".", ",") + "%";
+  const rData = (iso) => { const m = String(iso || "").match(/(\d{4})-(\d{2})-(\d{2})/); return m ? `${m[3]}/${m[2]}/${m[1]}` : ""; };
+  const rPodeConfig = () => !!(ME && (ME.perm_gerencial || ME.admin));
+
+  async function renderRota() {
+    const box = $("view-rota");
+    if (!ROTA) box.innerHTML = `<div class="card wide"><div class="bd"><div class="empty">Carregando operação…</div></div></div>`;
+    try {
+      ROTA = await (await fetch("/api/rota")).json();
+    } catch (e) {
+      box.innerHTML = `<div class="card wide"><div class="bd"><div class="empty">Não foi possível carregar o painel da operação.</div></div></div>`;
+      return;
+    }
+    rotaPintar();
+  }
+
+  function rotaPintar() {
+    const d = ROTA; if (!d) return;
+    $("view-rota").innerHTML =
+      rotaHeader(d) + rotaKpis(d) + rotaBarraGeral(d) + rotaConsultores(d) + rotaDiario(d);
+  }
+
+  // --- Cabeçalho: período + "DIA X DE N" + datas + config (gestão) ---
+  function rotaHeader(d) {
+    const c = d.config;
+    const estado = !d.iniciada ? `<span class="rota-chip aguardando">Operação ainda não começou</span>`
+      : d.encerrada ? `<span class="rota-chip encerrada">Operação encerrada</span>`
+      : `<span class="rota-chip ativa">Em andamento</span>`;
+    const diaBadge = d.iniciada
+      ? `<div class="rota-diabadge"><b>DIA ${String(d.dia_atual).padStart(2, "0")}</b><span>de ${String(c.dias).padStart(2, "0")}</span></div>`
+      : `<div class="rota-diabadge pre"><b>DIA 00</b><span>de ${String(c.dias).padStart(2, "0")}</span></div>`;
+    const btnConfig = rPodeConfig()
+      ? `<button class="btn ghost" onclick="App.rotaConfig()" data-tip="Define a data de início e o número de dias úteis da operação (10 a 12). A meta total recalcula sozinha.">Configurar período</button>`
+      : "";
+    return `
+      <section class="card wide rota-head">
+        <div class="rota-head-main">
+          ${diaBadge}
+          <div class="rota-head-info">
+            <h2>Rota — operação de campo ${infoIco("Acompanhamento em tempo real dos credenciamentos dos 5 consultores durante a operação de campo. Um credenciamento válido é a ficha que recebeu o ID VSM. O dia de cada credenciamento vem da data de credenciamento (ou da detecção diária na planilha mestre). É um painel de monitoramento: não cria cadastros nem altera o fluxo.", "Rota")}</h2>
+            <div class="rota-datas">
+              <span>Início: <b>${rData(c.inicio)}</b></span>
+              <span>Encerramento previsto: <b>${rData(c.fim)}</b></span>
+              <span>Dias úteis concluídos: <b>${rInt(d.dias_concluidos)}</b></span>
+              <span>Dias úteis restantes: <b>${rInt(d.dias_restantes)}</b></span>
+              ${estado}
+            </div>
+          </div>
+        </div>
+        <div class="rota-head-acts">${btnConfig}</div>
+      </section>`;
+  }
+
+  // --- KPIs principais (seção 3 do brief) ---
+  function rotaKpis(d) {
+    const cards = [
+      { v: rInt(d.meta_total), l: "Meta total", h: `Credenciamentos esperados na operação (${d.config.dias} dias úteis × ${d.meta_dia_equipe}/dia).` },
+      { v: rInt(d.realizados), l: "Realizados", h: "Credenciamentos válidos (com ID VSM) já realizados pela equipe dentro do período." },
+      { v: rPct(d.progresso), l: "Progresso geral", h: "Percentual da meta total já concluído." },
+      { v: rInt(d.faltam), l: "Faltam", h: "Quanto falta para atingir a meta total." },
+      { v: rNum(d.media_diaria), l: "Média diária", h: "Média de credenciamentos por dia útil decorrido da operação." },
+      { v: rInt(d.ritmo_esperado), l: "Ritmo esperado", h: "Quanto deveria ter sido realizado até hoje (dia atual × meta diária da equipe)." },
+    ];
+    const ritmoCls = d.realizados >= d.ritmo_esperado ? "acima" : "abaixo";
+    return `<section class="card wide"><div class="bd"><div class="rota-kpis">${
+      cards.map((k, i) => `
+        <div class="rota-kpi${i === 5 ? " " + ritmoCls : ""}${i === 1 ? " destaque" : ""}">
+          <div class="rk-v">${k.v}</div>
+          <div class="rk-l">${esc(k.l)} ${infoIco(k.h, k.l)}</div>
+        </div>`).join("")
+    }</div></div></section>`;
+  }
+
+  // --- Barra de progresso geral (seção 4) — mostra excedente sem travar em 100% ---
+  function rotaBarraGeral(d) {
+    const pctVis = Math.min(100, d.progresso);
+    const excedente = d.excedente > 0;
+    return `
+      <section class="card wide"><div class="bd rota-barra-wrap">
+        <div class="rota-barra-top">
+          <span class="rb-num"><b>${rInt(d.realizados)}</b> / ${rInt(d.meta_total)}</span>
+          <span class="rb-pct${excedente ? " over" : ""}">${rPct(d.progresso)}${excedente ? " 🎯" : ""}</span>
+          <span class="rb-falta">${excedente ? `+${rInt(d.excedente)} acima da meta` : `faltam ${rInt(d.faltam)}`}</span>
+        </div>
+        <div class="rota-barra${excedente ? " full" : ""}">
+          <div class="rb-fill" style="width:${pctVis}%"></div>
+          <div class="rb-ritmo" style="left:${Math.min(100, d.meta_total ? (d.ritmo_esperado / d.meta_total) * 100 : 0)}%" title="Ritmo esperado até hoje: ${rInt(d.ritmo_esperado)}"></div>
+        </div>
+        <div class="rota-barra-leg"><span><i class="rbl-fill"></i> realizado</span><span><i class="rbl-ritmo"></i> ritmo esperado hoje (${rInt(d.ritmo_esperado)})</span></div>
+      </div></section>`;
+  }
+
+  // --- Cards de desempenho individual (seção 5) ---
+  function rotaConsultores(d) {
+    const cards = d.consultores.map((x, pos) => {
+      const pctVis = Math.min(100, x.progresso);
+      const cls = x.progresso >= 100 ? "ok" : x.progresso >= 60 ? "meio" : "baixo";
+      const lider = pos === 0 && x.realizados > 0 ? `<span class="rota-lider" title="Maior número de credenciamentos">★ líder</span>` : "";
+      return `
+        <div class="rota-cons ${cls}">
+          <div class="rc-top">
+            <span class="rc-nome">${esc(x.nome)}</span>${lider}
+          </div>
+          <div class="rc-big"><b>${rInt(x.realizados)}</b><span>/ ${rInt(x.meta)}</span></div>
+          <div class="rota-barra sm"><div class="rb-fill" style="width:${pctVis}%"></div></div>
+          <div class="rc-sub">
+            <span>${rPct(x.progresso)}</span>
+            <span>faltam ${rInt(x.faltam)}</span>
+            <span>média ${rNum(x.media_diaria)}/dia</span>
+          </div>
+        </div>`;
+    }).join("");
+    return `
+      <section class="card wide">
+        <div class="hd"><h2>Desempenho por consultor ${infoIco("Cada card mostra os credenciamentos do consultor, a meta individual do período, o percentual, quanto falta e a média diária. Ordenados do maior para o menor — o topo é quem lidera.", "Desempenho por consultor")}</h2>
+          <span class="map-ctx">Meta individual: ${rInt(d.meta_individual)} (${d.meta_individual_dia}/dia × ${d.config.dias} dias) · ordenado por credenciamentos</span>
+        </div>
+        <div class="bd"><div class="rota-cons-grid">${cards}</div></div>
+      </section>`;
+  }
+
+  // --- Acompanhamento diário (seções 6 e 7) — semáforo por dia + drill por consultor ---
+  function rotaDiario(d) {
+    const linhas = d.dias_linha.map(dl => {
+      const semaf = dl.futuro ? "futuro" : dl.status; // atingido | parcial | nao | futuro
+      const pctVis = Math.min(100, dl.progresso);
+      const aberto = rotaDiaAberto === dl.dia;
+      const drill = aberto ? `
+        <div class="rota-dia-drill">
+          ${dl.por_consultor.map(pc => `
+            <div class="rdd-row"><span>${esc(pc.nome)}</span>
+              <div class="rota-barra xs"><div class="rb-fill" style="width:${Math.min(100, d.meta_individual_dia ? (pc.total / d.meta_individual_dia) * 100 : 0)}%"></div></div>
+              <b>${rInt(pc.total)}</b><span class="rdd-meta">/ ${d.meta_individual_dia}</span>
+            </div>`).join("")}
+        </div>` : "";
+      return `
+        <div class="rota-dia ${semaf}${dl.hoje ? " hoje" : ""}${aberto ? " aberto" : ""}">
+          <button class="rota-dia-h" onclick="App.rotaToggleDia('${dl.dia}')" ${dl.futuro ? "disabled" : ""}>
+            <span class="rd-dia">${esc(dl.label)}${dl.hoje ? " · hoje" : ""}</span>
+            <span class="rd-data">${rData(dl.dia)}</span>
+            <span class="rd-tot"><b>${rInt(dl.total)}</b> / ${rInt(dl.meta)}</span>
+            <span class="rd-badge ${semaf}">${dl.futuro ? "—" : rPct(dl.progresso)}</span>
+            <div class="rota-barra xs"><div class="rb-fill" style="width:${pctVis}%"></div></div>
+            <span class="rd-car">${dl.futuro ? "" : (aberto ? "▲" : "▼")}</span>
+          </button>
+          ${drill}
+        </div>`;
+    }).join("");
+    return `
+      <section class="card wide">
+        <div class="hd"><h2>Acompanhamento diário ${infoIco("Um bloco por dia útil da operação. A cor indica o atingimento da meta diária da equipe (25): verde = atingiu, amarelo = parcial, vermelho = não atingiu, cinza = dia ainda não chegou. Clique num dia para ver o desempenho de cada consultor naquele dia.", "Acompanhamento diário")}</h2>
+          <span class="map-ctx">Meta diária da equipe: ${rInt(d.meta_dia_equipe)} · clique num dia para abrir o detalhe por consultor</span>
+        </div>
+        <div class="bd">
+          <div class="rota-diario-leg">
+            <span><i class="sem atingido"></i> meta atingida</span>
+            <span><i class="sem parcial"></i> parcial</span>
+            <span><i class="sem nao"></i> não atingida</span>
+            <span><i class="sem futuro"></i> a realizar</span>
+          </div>
+          <div class="rota-diario">${linhas}</div>
+        </div>
+      </section>`;
+  }
+
+  function rotaToggleDia(dia) {
+    rotaDiaAberto = (rotaDiaAberto === dia ? null : dia);
+    rotaPintar();
+  }
+
+  // Configuração do período (data início + nº dias úteis) — modal, só gestão.
+  function rotaConfig() {
+    if (!rPodeConfig()) { toast("Apenas a gestão pode configurar o período."); return; }
+    const c = (ROTA && ROTA.config) || { inicio: "", dias: 10 };
+    abrirModal("Configurar período da operação", `
+      <div class="rota-cfg">
+        <label class="fld"><span>Data de início</span>
+          <input type="date" id="rota-cfg-inicio" value="${esc(c.inicio)}">
+        </label>
+        <label class="fld"><span>Dias úteis (inclui sábados, exclui domingos)</span>
+          <select id="rota-cfg-dias">
+            ${[10, 11, 12].map(n => `<option value="${n}"${Number(c.dias) === n ? " selected" : ""}>${n} dias — meta ${n * 25}</option>`).join("")}
+          </select>
+        </label>
+        <p class="rota-cfg-hint">A meta total é recalculada automaticamente (nº de dias úteis × 25). A operação conta apenas dias úteis (sábados incluídos, domingos fora) a partir da data de início.</p>
+        <div class="modal-acts">
+          <button class="btn ghost" onclick="App.fecharModal()">Cancelar</button>
+          <button class="btn primary" onclick="App.rotaSalvarConfig()">Salvar</button>
+        </div>
+      </div>`);
+  }
+
+  async function rotaSalvarConfig() {
+    const inicio = ($("rota-cfg-inicio") || {}).value || "";
+    const dias = parseInt(($("rota-cfg-dias") || {}).value || "10", 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(inicio)) { toast("Informe a data de início."); return; }
+    const r = await fetch("/api/rota/config", {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ inicio, dias }),
+    });
+    const js = await r.json().catch(() => ({}));
+    if (!r.ok) { toast(js.erro || "Falha ao salvar o período."); return; }
+    toast("Período atualizado.");
+    fecharModal();
+    renderRota();
+  }
 
   // ==================== GERENCIAL (produtividade comercial) ====================
   const GER_PRESETS = [
@@ -3666,6 +3883,7 @@ const App = (() => {
     carregarConciliacao, concilAprovar, concilRejeitar, concilVarredura,
     prodFiltrar, prodLimpar, prodUf, prodSort, prodExport,
     instFiltrar, instLimpar, instExport, instScroll,
+    rotaToggleDia, rotaConfig, rotaSalvarConfig,
   };
 })();
 
