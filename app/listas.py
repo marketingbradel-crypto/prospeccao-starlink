@@ -21,8 +21,9 @@ STATUS = [
 # Status Vivensis (credenciamento no portal) — secundario, mantido da planilha
 STATUS_VIVENSIS = ["Sem credenciamento", "Em credenciamento", "Credenciada"]
 
-# Canal comercial
-CANAIS = ["Telecom", "Varejo (mercantil)"]
+# Canal comercial — por onde a empresa opera / realiza suas compras.
+# Valores antigos ("Telecom", "Varejo (mercantil)") permanecem nas fichas históricas.
+CANAIS = ["Varejo (ex.: Fujioka, Gazin...)", "Alaide", "Bradel", "Outro meio"]
 
 # Responsaveis (equipe de prospeccao)
 RESPONSAVEIS = ["Leandro", "Ronaldo", "Luis Carlos", "Mateus", "Sunamita", "Elionay", "Alessandra"]

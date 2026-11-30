@@ -317,7 +317,7 @@ const App = (() => {
       { k: "status", l: "Status comercial", type: "select", opts: "status", tip: "Etapa atual no funil (aguardando contato → em atendimento → … → pronto para venda). Define a cor no mapa e na lista." },
       { k: "status_vivensis", l: "Status Vivensis", type: "select", opts: "status_vivensis", tip: "Situação da revenda no portal Vivensis/VSM (credenciamento junto ao distribuidor)." },
       { k: "id_vsm", l: "ID VSM", type: "vsm", tip: "Identificador do parceiro no VSM/Vivensis. Depois de definido não pode mais ser alterado; fica em branco (e editável) enquanto a revenda ainda não tiver credenciamento." },
-      { k: "canal", l: "Canal", type: "select", opts: "canais", tip: "Por onde a empresa opera ou compra (ex.: Vivensis/VSM, venda direta, indicação)." },
+      { k: "canal", l: "Canal", type: "select", opts: "canais", tip: "Por onde a empresa opera ou realiza suas compras?" },
       { k: "responsavel", l: "Responsável interno", type: "select", opts: "responsaveis", tip: "Pessoa da equipe interna encarregada de acompanhar esta empresa." },
       { k: "prioridade", l: "Prioridade", type: "select", opts: "prioridades", tip: "Define a urgência de atenção (alta/média/baixa). Aparece como etiqueta no Follow-up." },
       { k: "motivo_perda", l: "Motivo de perda", type: "select", opts: "motivos_perda", tip: "Se o lead foi perdido, registre o porquê — ajuda a entender objeções e melhorar a abordagem." },
@@ -2309,6 +2309,7 @@ const App = (() => {
     { k: "vencidas", tit: "Vencidas", cls: "fu-venc", desc: "ação com data no passado" },
     { k: "hoje_list", tit: "Para hoje", cls: "fu-hoje", desc: "ação marcada para hoje" },
     { k: "proximas", tit: "Próximos 7 dias", cls: "fu-prox", desc: "ação agendada em breve" },
+    { k: "futuras", tit: "Agendamentos futuros (+7 dias)", cls: "fu-fut", desc: "ação agendada para depois de 7 dias" },
     { k: "parados", tit: "Parados", sub: "nunca contatados ou sem contato há 14+ dias", cls: "fu-parado", desc: "sem próxima ação marcada" },
   ];
 
@@ -2496,7 +2497,9 @@ const App = (() => {
     if (!n) return null; // sem origem cadastrada: não polui a lista
     if (n.includes("vsm"))                      return { cls: "org-vsm",    label: "VSM" };
     if (n.includes("formul"))                   return { cls: "org-form",   label: "Formulário" };
-    if (n.includes("prospec"))                  return { cls: "org-prosp",  label: "Prospecção" };
+    if (n.includes("rota") || n.includes("visita") || n.includes("presenc")) return { cls: "org-rota", label: "Rota/visita" };
+    if (n.includes("consultor") || n.includes("comercial")) return { cls: "org-prospc", label: "Prosp. consultor" };
+    if (n.includes("prospec") || n.includes("sistema") || n.includes("automat") || n.includes("ativa")) return { cls: "org-prosp", label: "Prosp. sistema" };
     if (n.includes("indica"))                   return { cls: "org-indic",  label: "Indicação" };
     if (n.includes("evento"))                   return { cls: "org-evento", label: "Evento" };
     if (n.includes("inbound") || n.includes("site")) return { cls: "org-inbound", label: "Inbound" };
@@ -2732,7 +2735,7 @@ const App = (() => {
       if (x.fonte) links.push(`<a href="${esc(x.fonte)}" target="_blank" rel="noopener">Ver no Google Maps</a>`);
     }
     const acao = x.ja_salvo
-      ? `<button class="btn" disabled style="background:var(--soft);color:var(--muted)">✓ Já está na base</button>`
+      ? `<button class="btn" disabled style="background:var(--soft);color:var(--muted)">✓ Na fila de Pendentes</button>`
       : `<button class="btn primary" id="psave-${i}" onclick="App.salvarProspec(${i})">+ Salvar na base</button>`;
     const tipoBadge = rede
       ? `<span class="ptipo" style="background:#f3e8ff;color:#7c3aed">${esc(rede)}</span>`
@@ -2755,21 +2758,21 @@ const App = (() => {
   async function salvarProspec(i) {
     const cand = PROSPEC[i];
     if (!cand || cand.ja_salvo) return;
-    const btn = $("psave-" + i); if (btn) { btn.disabled = true; btn.textContent = "Salvando…"; }
+    const btn = $("psave-" + i); if (btn) { btn.disabled = true; btn.textContent = "Enviando…"; }
     const r = await fetch("/api/prospeccao/salvar", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ candidatos: [cand] }),
     });
     const js = await r.json();
-    if (!r.ok) { toast(js.erro || "Falha ao salvar."); if (btn) { btn.disabled = false; btn.textContent = "+ Salvar na base"; } return; }
-    if (js.criados) {
-      cand.ja_salvo = true; cand.empresa_id = js.ids && js.ids[0];
-      toast("Empresa salva na base de prospecção.");
-    } else {
-      cand.ja_salvo = true;
-      toast("Essa empresa já estava na base (não duplicada).");
-    }
+    if (!r.ok) { toast(js.erro || "Falha ao enviar."); if (btn) { btn.disabled = false; btn.textContent = "+ Salvar na base"; } return; }
+    // Por precaução, a busca manual agora entra na FILA de Pendentes (não direto na
+    // base). Só vira empresa/Follow-up após a aprovação em "Pendentes".
+    cand.ja_salvo = true;
+    if (js.enviados) toast("Enviado para a fila de Pendentes. Aprove em “Pendentes” para criar na base.");
+    else if (js.ja_na_base) toast("Essa empresa já está na base (não reenfileirada).");
+    else toast("Essa empresa já estava na fila de Pendentes.");
     renderProspecResults();
+    carregarPendentes();
     recarregar();
   }
 
@@ -2783,10 +2786,14 @@ const App = (() => {
     });
     const js = await r.json();
     $("p-saveall").disabled = false;
-    if (!r.ok) { toast(js.erro || "Falha ao salvar."); return; }
+    if (!r.ok) { toast(js.erro || "Falha ao enviar."); return; }
     novos.forEach(x => { x.ja_salvo = true; });
-    toast(`${js.criados} nova(s) salva(s)${js.duplicados ? ` · ${js.duplicados} já existia(m)` : ""}.`);
+    const extras = [];
+    if (js.ja_na_base) extras.push(`${js.ja_na_base} já na base`);
+    if (js.ja_pendentes) extras.push(`${js.ja_pendentes} já na fila`);
+    toast(`${js.enviados || 0} enviada(s) para a fila de Pendentes${extras.length ? ` · ${extras.join(" · ")}` : ""}.`);
     renderProspecResults();
+    carregarPendentes();
     recarregar();
   }
 
@@ -3344,12 +3351,12 @@ const App = (() => {
   }
 
   // Auto-atribuição do varejo (Sunamita): todo lojista de "Móveis e eletro" é,
-  // por definição, do canal Varejo (mercantil) e da carteira da Sunamita. Ao
+  // por definição, do canal Varejo e da carteira da Sunamita. Ao
   // escolher esse segmento na ficha, preenchemos canal + responsável sozinhos —
   // elimina o esquecimento de marcar o canal (hoje manual). Não é destrutivo:
   // o responsável só é preenchido se estiver vazio, e os selects seguem editáveis.
   const SEG_VAREJO = "Móveis e eletro";
-  const CANAL_VAREJO = "Varejo (mercantil)";
+  const CANAL_VAREJO = "Varejo (ex.: Fujioka, Gazin...)";
   const RESP_VAREJO = "Sunamita";
   function temOpcao(sel, val) {
     return !!sel && Array.from(sel.options).some(o => o.value === val);
@@ -3363,7 +3370,7 @@ const App = (() => {
       const mudou = [];
       // Canal é definicional do segmento → sempre alinha para Varejo.
       if (temOpcao(canal, CANAL_VAREJO) && canal.value !== CANAL_VAREJO) {
-        canal.value = CANAL_VAREJO; mudou.push("canal Varejo (mercantil)");
+        canal.value = CANAL_VAREJO; mudou.push("canal Varejo");
       }
       // Responsável: só preenche se estiver vazio, para não tomar de alguém
       // que já esteja nomeado como responsável nesta ficha.

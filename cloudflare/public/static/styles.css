@@ -427,6 +427,7 @@ circle.mk:hover,circle.mk.hot{stroke:var(--brand);stroke-width:2.4}
 .fu-venc .fu-row{border-left:3px solid #cc3a26}
 .fu-hoje .fu-row{border-left:3px solid #e8811f}
 .fu-prox .fu-row{border-left:3px solid var(--accent)}
+.fu-fut .fu-row{border-left:3px solid #8a6fd6}
 .fu-parado .fu-row{border-left:3px solid #9aa6b5}
 .fu-main{min-width:0}
 .fu-head{display:flex;align-items:baseline;gap:7px;flex-wrap:wrap}
@@ -439,6 +440,8 @@ circle.mk:hover,circle.mk.hot{stroke:var(--brand);stroke-width:2.4}
 .fu-org.org-vsm{background:#e7f0fd;color:#1d6fd6}
 .fu-org.org-form{background:#f1e9fb;color:#7b3fc4}
 .fu-org.org-prosp{background:#e0f4f1;color:#0d8a74}
+.fu-org.org-prospc{background:#e3f2fb;color:#1783b0}
+.fu-org.org-rota{background:#e2f6f8;color:#0e8a99}
 .fu-org.org-indic{background:#e8f6e9;color:#2f8f3e}
 .fu-org.org-evento{background:#fde9f1;color:#c43f7b}
 .fu-org.org-inbound{background:#e3f2fb;color:#1783b0}

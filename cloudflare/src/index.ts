@@ -285,7 +285,8 @@ function montarEmpresa(data: Row, novo = true): Row {
 
   if (novo) {
     if (!e.status) e.status = "Aguardando contato";
-    if (!e.canal) e.canal = "Telecom";
+    // Sem default de canal: a taxonomia (Varejo/Alaide/Bradel/Outro meio) é sobre
+    // o canal de compra, não derivável do import — fica em branco até ser escolhido.
     if (!e.status_vivensis) e.status_vivensis = "Sem credenciamento";
     e.criado_em = agora();
     if (!e.data_lead) e.data_lead = hoje();
@@ -351,8 +352,8 @@ function rankStatusComercial(s: any): number {
 // Normaliza qualquer texto livre de origem para o vocabulario canonico do app
 // (L.ORIGENS). Usado para derivar a origem no import e para limpar valores
 // legados ("Formulário de credenciamento" -> "Formulário", "VSM Vivensis" -> "VSM",
-// "Redes sociais" -> "Inbound (site)", "Contato da equipe Bradel" -> "Prospecção
-// ativa"...). Devolve "" quando nao reconhece (nao força nada).
+// "Redes sociais"/"Inbound" -> "Prospecção comercial (consultor)", varredura do
+// sistema -> "Prospecção automática sistema"...). Devolve "" quando nao reconhece.
 function normalizarOrigem(s: any): string {
   const n = L.norm(String(s ?? ""));
   if (!n) return "";
@@ -360,8 +361,12 @@ function normalizarOrigem(s: any): string {
   if (n.includes("vsm") || n.includes("vivensis")) return "VSM";
   if (n.includes("indica")) return "Indicação";
   if (n.includes("evento") || n.includes("feira")) return "Evento";
-  if (n.includes("inbound") || n.includes("site") || n.includes("rede") || n.includes("instagram")) return "Inbound (site)";
-  if (n.includes("prospec") || n.includes("equipe") || n.includes("bradel") || n.includes("ativa")) return "Prospecção ativa";
+  if (n.includes("rota") || n.includes("visita") || n.includes("presenc")) return "Rota/visita presencial";
+  if (n.includes("consultor") || n.includes("comercial")) return "Prospecção comercial (consultor)";
+  if (n.includes("automat") || n.includes("sistema") || n.includes("ativa") || n.includes("varredura")) return "Prospecção automática sistema";
+  // Leads de inbound/site/redes passam a ser tratados pelo time comercial.
+  if (n.includes("inbound") || n.includes("site") || n.includes("rede") || n.includes("instagram")) return "Prospecção comercial (consultor)";
+  if (n.includes("prospec") || n.includes("equipe") || n.includes("bradel")) return "Prospecção comercial (consultor)";
   return "";
 }
 
@@ -1244,10 +1249,11 @@ app.post("/api/empresas", async (c) => {
   }
   const e = montarEmpresa(data, true);
   // Origem travada p/ o comercial: no cadastro manual o campo vem desabilitado
-  // (sem valor). Para o lead nao ficar sem origem, assume "Prospecção ativa" —
-  // o caso tipico de quem cadastra na mao. Admin pode escolher outra na ficha.
+  // (sem valor). Para o lead nao ficar sem origem, assume "Prospecção comercial
+  // (consultor)" — o caso tipico de quem cadastra na mao e um consultor. Admin
+  // pode escolher outra na ficha.
   if (!ehAdminPapel(c.get("usuario")) && !limpar(e.origem_contato)) {
-    e.origem_contato = "Prospecção ativa";
+    e.origem_contato = "Prospecção comercial (consultor)";
   }
   const dup = await empresaDupCnpj(c.env.DB, e.cnpj_norm);
   if (dup) return c.json({ erro: "Já existe uma empresa com este CNPJ.", id: dup }, 409);
@@ -2127,6 +2133,7 @@ app.get("/api/dashboard", async (c) => {
 //   vencidas  — proxima acao com data no passado
 //   hoje      — proxima acao marcada para hoje
 //   proximas  — proxima acao nos proximos 7 dias
+//   futuras   — proxima acao agendada para depois dos proximos 7 dias (+7 dias)
 //   parados   — sem proxima acao marcada e frios (sem contato ha 14+ dias)
 // Campos usados ja existem na tabela empresas (proxima_acao, proxima_acao_data,
 // data_ultimo_contato). Nada de novo no schema.
@@ -2161,7 +2168,7 @@ app.get("/api/follow-up", async (c) => {
   const stmt = c.env.DB.prepare(sql);
   const { results } = await (carteira ? stmt.bind(carteira) : stmt).all<Row>();
 
-  const vencidas: Row[] = [], hojeList: Row[] = [], proximas: Row[] = [], parados: Row[] = [];
+  const vencidas: Row[] = [], hojeList: Row[] = [], proximas: Row[] = [], futuras: Row[] = [], parados: Row[] = [];
   for (const r of results ?? []) {
     if (STATUS_FOLLOWUP_FECHADO.has(String(r.status || ""))) continue;
     const nome = r.nome_fantasia || r.razao_social || "(sem nome)";
@@ -2189,6 +2196,7 @@ app.get("/api/follow-up", async (c) => {
       if (d < 0) { base.dias_atraso = -d; vencidas.push(base); }
       else if (d === 0) { hojeList.push(base); }
       else if (d <= 7) { base.dias_para = d; proximas.push(base); }
+      else { base.dias_para = d; futuras.push(base); } // >7 dias: agendamento futuro (nao some do radar)
     } else {
       // Sem acao marcada: entra em "parados" se nunca contatado ou frio (14+ dias sem contato).
       const uc = base.data_ultimo_contato;
@@ -2208,14 +2216,15 @@ app.get("/api/follow-up", async (c) => {
   const peso: Record<string, number> = { Alta: 0, "Média": 1, Baixa: 2 };
   vencidas.sort((a, b) => (b.dias_atraso || 0) - (a.dias_atraso || 0));
   proximas.sort((a, b) => (a.dias_para || 0) - (b.dias_para || 0));
+  futuras.sort((a, b) => (a.dias_para || 0) - (b.dias_para || 0));
   parados.sort((a, b) => (b.dias_sem_contato ?? 9999) - (a.dias_sem_contato ?? 9999));
   hojeList.sort((a, b) => (peso[a.prioridade] ?? 3) - (peso[b.prioridade] ?? 3));
 
   return c.json({
     hoje: hojeStr,
-    total: vencidas.length + hojeList.length + proximas.length + parados.length,
-    vencidas, hoje_list: hojeList, proximas, parados,
-    contagem: { vencidas: vencidas.length, hoje: hojeList.length, proximas: proximas.length, parados: parados.length },
+    total: vencidas.length + hojeList.length + proximas.length + futuras.length + parados.length,
+    vencidas, hoje_list: hojeList, proximas, futuras, parados,
+    contagem: { vencidas: vencidas.length, hoje: hojeList.length, proximas: proximas.length, futuras: futuras.length, parados: parados.length },
   });
 });
 
@@ -2537,7 +2546,7 @@ async function salvarCandidato(db: D1Database, idx: BaseIndex, cand: Row): Promi
     longitude: cand.lng,
     microrregiao: limpar(cand.microrregiao) || "",
     responsavel: limpar(cand.responsavel) || "",
-    origem_contato: "Prospecção ativa",
+    origem_contato: "Prospecção automática sistema",
     observacoes: obs.join("\n"),
   }, true);
   e.codigo = await proximoCodigo(db);
@@ -2702,19 +2711,29 @@ app.delete("/api/prospeccao/pesquisas/:id{[0-9]+}", async (c) => {
 });
 
 // POST /api/prospeccao/salvar  { candidatos: [ {nome, endereco, cidade, uf, telefone, whatsapp, site, fonte, lat, lng} ] }
-// Insere na base evitando duplicidade (por telefone ou nome+cidade). Sem CNPJ.
+// A busca manual NAO entra mais direto na base: por precaucao, joga os candidatos
+// na MESMA fila de revisao da varredura automatica (varredura_pendentes). So viram
+// empresa (e entram no Follow-up) quando alguem aprova em /pendentes/salvar.
+// Mesma regra de dedup da varredura: candidato que ja existe na base nao e
+// reenfileirado (por telefone ou nome+cidade); dentro da fila, dedup por chave.
 app.post("/api/prospeccao/salvar", async (c) => {
   const body = await jsonBody(c);
   const candidatos: any[] = Array.isArray(body.candidatos) ? body.candidatos : (body.nome ? [body] : []);
   if (!candidatos.length) return c.json({ erro: "Nenhum candidato enviado." }, 400);
 
+  await ensurePendentes(c.env.DB);
   const idx = await baseIndex(c.env.DB);
-  let criados = 0, duplicados = 0;
+  let enviados = 0, jaPendentes = 0, jaNaBase = 0;
   for (const cand of candidatos) {
-    const r = await salvarCandidato(c.env.DB, idx, cand);
-    if (r === "criado") criados += 1; else duplicados += 1;
+    const nome = limpar(cand.nome) || "";
+    if (!nome) continue;
+    const cidade = limpar(cand.cidade) || "";
+    const telefone = limpar(cand.telefone) || "";
+    // Ja existe na base? Nao reenfileira (mesmo criterio da varredura automatica).
+    if (achaDup(idx, nome, cidade, telefone) !== null) { jaNaBase += 1; continue; }
+    if (await inserePendente(c.env.DB, cand)) enviados += 1; else jaPendentes += 1;
   }
-  return c.json({ criados, duplicados });
+  return c.json({ enviados, ja_pendentes: jaPendentes, ja_na_base: jaNaBase });
 });
 
 // --------------------------------------------------------------------------

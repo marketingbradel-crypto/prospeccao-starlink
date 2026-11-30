@@ -87,11 +87,13 @@ export function classificarPendenciaCadastro(raw: any): { flag: string; obs: str
   return { flag: "Outro", obs: orig };
 }
 
-// Canal comercial
-export const CANAIS = ["Telecom", "Varejo (mercantil)"];
+// Canal comercial — por onde a empresa opera / realiza suas compras.
+// NÃO renomear valores antigos ("Telecom", "Varejo (mercantil)") em massa: as
+// fichas históricas preservam o que já foi gravado (ver migration: nenhuma).
+export const CANAIS = ["Varejo (ex.: Fujioka, Gazin...)", "Alaide", "Bradel", "Outro meio"];
 
 // Responsaveis (equipe de prospeccao)
-export const RESPONSAVEIS = ["Leandro", "Ronaldo", "Luis Carlos", "Mateus", "Sunamita", "Elionay", "Alessandra"];
+export const RESPONSAVEIS = ["Leandro", "Ronaldo", "Luis Carlos", "Mateus", "Sunamita", "Elionay", "Alessandra", "Marcio Daniel"];
 
 // Mapa login (username) -> responsavel (carteira). Define quem, ao entrar, ja abre
 // o Follow-up filtrado pela propria carteira E fica restrito a ela (backend trava).
@@ -106,10 +108,10 @@ const RESP_POR_LOGIN: Record<string, string> = {
 
 // Logins que enxergam a carteira de todo mundo (base inteira). Lista explicita
 // para nao depender de "ausencia" no mapa acima: bradel (admin), jossy, romulo,
-// sunamita, elionay, alessandra, kaua. Admin e quem tem acesso gerencial tambem
-// veem tudo (checado no backend), independente desta lista.
+// sunamita, elionay, alessandra, kaua, marciodaniel. Admin e quem tem acesso
+// gerencial tambem veem tudo (checado no backend), independente desta lista.
 const LOGINS_GERAL = new Set<string>([
-  "bradel", "jossy", "romulo", "sunamita", "elionay", "alessandra", "kaua",
+  "bradel", "jossy", "romulo", "sunamita", "elionay", "alessandra", "kaua", "marciodaniel",
 ]);
 
 // Responsavel (carteira) de um login, ou "" quando o login ve tudo (geral).
@@ -172,7 +174,7 @@ export function responsavelPara(uf?: string | null, microrregiao?: string | null
 // Origem do lead / contato. "Formulário" e "VSM" marcam a fonte de aquisição
 // (credenciamento x portal Vivensis); as demais, o canal de entrada do lead.
 // Campo travado para o time comercial (só admin edita) — ver index.ts (PUT).
-export const ORIGENS = ["Indicação", "Evento", "Inbound (site)", "Prospecção ativa", "Formulário", "VSM"];
+export const ORIGENS = ["Indicação", "Evento", "Prospecção comercial (consultor)", "Prospecção automática sistema", "Formulário", "VSM", "Rota/visita presencial"];
 
 // Prioridade comercial
 export const PRIORIDADES = ["Alta", "Média", "Baixa"];
