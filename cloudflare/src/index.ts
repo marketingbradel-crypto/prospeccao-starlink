@@ -4237,7 +4237,11 @@ app.get("/api/rota", async (c) => {
   let realizados = 0, foraEquipe = 0, semData = 0;
 
   for (const r of logRows ?? []) {
-    const resp = String(r.responsavel ?? "").trim();
+    // Credito pelo PERCURSO: a cidade do credenciamento manda (quem foi a campo
+    // naquela cidade), sobrepondo-se a carteira. Cidade fora de qualquer percurso
+    // cai no fallback da carteira (empresas.responsavel).
+    const carteira = String(r.responsavel ?? "").trim();
+    const resp = L.consultorPorPercurso(r.cidade) || carteira;
     if (!equipe.includes(resp)) { // credenciamento de quem nao e da operacao
       const diaC = String(r.data_cred ?? "").trim().slice(0, 10) || String(r.detectado_em ?? "").trim().slice(0, 10);
       if (diaSet.has(diaC)) foraEquipe += 1;
@@ -4252,6 +4256,16 @@ app.get("/api/rota", async (c) => {
     pc.realizados += 1;
     pc.porDia[dia] = (pc.porDia[dia] || 0) + 1;
   }
+
+  // Percurso planejado por consultor (1a e 2a semana) + semana corrente da
+  // operacao. Semana 1 = ate os 6 primeiros dias uteis (seg-sab); semana 2 = o
+  // restante. So planejamento/visualizacao (ver PERCURSOS_ROTA em listas).
+  const SEM1_DIAS = 6;
+  const semanaAtual = diaAtual === 0 ? 0 : (diaAtual <= SEM1_DIAS ? 1 : 2);
+  const percursos = equipe.map((nome) => {
+    const p = L.PERCURSOS_ROTA[nome];
+    return { nome, semana1: p ? p.semana1 : null, semana2: p ? p.semana2 : null };
+  });
 
   const consultores = equipe.map((nome) => {
     const pc = porConsultor.get(nome)!;
@@ -4292,6 +4306,7 @@ app.get("/api/rota", async (c) => {
     dias_concluidos: concluidos, dias_restantes: restantes,
     iniciada: hojeS >= cfg.inicio, encerrada: hojeS > fim,
     fora_equipe: foraEquipe, sem_data: semData,
+    semana_atual: semanaAtual, percursos,
     consultores, dias_linha: linhaDias,
   });
 });

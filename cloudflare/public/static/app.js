@@ -2032,7 +2032,7 @@ const App = (() => {
   function rotaPintar() {
     const d = ROTA; if (!d) return;
     $("view-rota").innerHTML =
-      rotaHeader(d) + rotaKpis(d) + rotaBarraGeral(d) + rotaConsultores(d) + rotaDiario(d);
+      rotaHeader(d) + rotaKpis(d) + rotaBarraGeral(d) + rotaConsultores(d) + rotaPercursos(d) + rotaDiario(d);
   }
 
   // --- Cabeçalho: período + "DIA X DE N" + datas + config (gestão) ---
@@ -2127,10 +2127,48 @@ const App = (() => {
     }).join("");
     return `
       <section class="card wide">
-        <div class="hd"><h2>Desempenho por consultor ${infoIco("Cada card mostra os credenciamentos do consultor, a meta individual do período, o percentual, quanto falta e a média diária. Ordenados do maior para o menor — o topo é quem lidera.", "Desempenho por consultor")}</h2>
+        <div class="hd"><h2>Desempenho por consultor ${infoIco("Cada card mostra os credenciamentos do consultor, a meta individual do período, o percentual, quanto falta e a média diária. O crédito segue o PERCURSO: o credenciamento conta para o consultor cuja rota inclui a cidade (quem foi a campo ali); cidade fora dos percursos cai na carteira. Ordenados do maior para o menor — o topo é quem lidera.", "Desempenho por consultor")}</h2>
           <span class="map-ctx">Meta individual: ${rInt(d.meta_individual)} (${d.meta_individual_dia}/dia × ${d.config.dias} dias) · ordenado por credenciamentos</span>
         </div>
         <div class="bd"><div class="rota-cons-grid">${cards}</div></div>
+      </section>`;
+  }
+
+  // --- Percurso planejado por consultor (1ª e 2ª semana) ---
+  // Só visualização do roteiro de campo; destaca a semana corrente da operação.
+  function rotaPercursos(d) {
+    const percs = d.percursos || [];
+    if (!percs.length) return "";
+    const semAtual = d.semana_atual || 0; // 0 = antes de começar, 1 ou 2 = semana corrente
+    const bloco = (p, n, label) => {
+      if (!p) return "";
+      const atual = semAtual === n;
+      const chips = (p.cidades || []).map(c => `<span class="rp-cid">${esc(c)}</span>`).join("");
+      return `
+        <div class="rp-sem${atual ? " atual" : ""}">
+          <div class="rp-sem-h">
+            <span class="rp-sem-n">${label}${atual ? ` <b class="rp-agora">agora</b>` : ""}</span>
+            <span class="rp-sem-reg">${esc(p.regiao)}</span>
+          </div>
+          <div class="rp-cids">${chips}</div>
+        </div>`;
+    };
+    const cards = percs.map(p => {
+      const total = (p.semana1 ? (p.semana1.cidades || []).length : 0) + (p.semana2 ? (p.semana2.cidades || []).length : 0);
+      return `
+        <div class="rota-perc">
+          <div class="rp-top"><span class="rc-nome">${esc(p.nome)}</span><span class="rp-tot">${total} cidades</span></div>
+          ${bloco(p.semana1, 1, "1ª semana")}
+          ${bloco(p.semana2, 2, "2ª semana")}
+        </div>`;
+    }).join("");
+    const ctx = semAtual ? `destaque: ${semAtual}ª semana (dia ${d.dia_atual} de ${d.config.dias})` : "operação ainda não começou";
+    return `
+      <section class="card wide">
+        <div class="hd"><h2>Percurso planejado ${infoIco("Roteiro de campo de cada consultor: as cidades da 1ª e da 2ª semana da operação. É o planejamento das visitas — não altera a carteira nem conta credenciamentos. A semana corrente da operação aparece destacada.", "Percurso planejado")}</h2>
+          <span class="map-ctx">${ctx}</span>
+        </div>
+        <div class="bd"><div class="rota-perc-grid">${cards}</div></div>
       </section>`;
   }
 

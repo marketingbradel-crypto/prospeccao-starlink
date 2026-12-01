@@ -102,6 +102,64 @@ export const EQUIPE_ROTA = ["Ronaldo", "Leandro", "Mateus", "Luis Carlos", "Marc
 // Meta diaria de credenciamentos por consultor (individual). Coletiva = 5 x isto.
 export const META_DIA_CONSULTOR = 5;
 
+// Percurso PLANEJADO de cada consultor na operacao de campo (aba ROTA). Cada
+// consultor cobre uma regiao na 1a semana e outra na 2a semana; `regiao` e o
+// titulo dado pela operacao e `cidades` sao os municipios a visitar. E so
+// planejamento/visualizacao: NAO altera a atribuicao de carteira nem os
+// credenciamentos (que vem de empresas.responsavel + id_vsm). Chaves = nomes
+// exatos de EQUIPE_ROTA. Semana 1 = 1os dias uteis; semana 2 = o restante.
+export type PercursoSemana = { regiao: string; cidades: string[] };
+export const PERCURSOS_ROTA: Record<string, { semana1: PercursoSemana; semana2: PercursoSemana }> = {
+  "Luis Carlos": {
+    semana1: { regiao: "Breves", cidades: ["Breves", "Portel", "Curralinho", "Gurupá"] },
+    semana2: { regiao: "Altamira", cidades: ["Altamira", "Brasil Novo", "Medicilândia", "Uruará", "Senador José Porfírio"] },
+  },
+  "Marcio Daniel": {
+    semana1: { regiao: "Santarém", cidades: ["Santarém", "Prainha", "Alenquer", "Monte Alegre"] },
+    semana2: { regiao: "Itaituba / Oriximiná", cidades: ["Itaituba", "Oriximiná", "Óbidos", "Juruti"] },
+  },
+  "Leandro": {
+    semana1: { regiao: "Marabá, Tucuruí e Parauapebas", cidades: ["Marabá", "Itupiranga", "Jacundá", "Tucuruí", "Goianésia do Pará", "Novo Repartimento", "Pacajá", "Parauapebas", "Canaã dos Carajás", "Eldorado do Carajás"] },
+    semana2: { regiao: "Goiás", cidades: ["Rio Verde", "Jataí", "Mineiros", "Anápolis"] },
+  },
+  "Mateus": {
+    semana1: { regiao: "Redenção, Tucumã e Xinguara", cidades: ["Redenção", "Ourilândia do Norte", "Tucumã", "São Félix do Xingu", "Xinguara", "Conceição do Araguaia", "Colmeia", "Guaraí"] },
+    semana2: { regiao: "Paraíso, Gurupi, Porto Nacional e Palmas", cidades: ["Paraíso", "Formoso", "Lagoa da Confusão", "Gurupi", "Porto Nacional", "Palmas"] },
+  },
+  "Ronaldo": {
+    semana1: { regiao: "Imperatriz", cidades: ["Imperatriz", "Balsas", "Araguaína", "Açailândia"] },
+    semana2: { regiao: "Norte e Litoral", cidades: ["Itapecuru Mirim", "Chapadinha", "São Luís", "Barreirinhas", "Tutóia"] },
+  },
+};
+
+// Indice cidade-normalizada -> consultor dono do PERCURSO (independe da semana).
+// Construido sob demanda a partir de PERCURSOS_ROTA. O painel ROTA usa isto para
+// creditar o credenciamento a quem foi a campo naquela cidade, sobrepondo-se a
+// carteira (empresas.responsavel); cidade fora de qualquer percurso cai no
+// fallback de carteira (ver /api/rota).
+let _cidadePercursoIdx: Record<string, string> | null = null;
+function cidadePercursoIdx(): Record<string, string> {
+  if (_cidadePercursoIdx) return _cidadePercursoIdx;
+  const m: Record<string, string> = {};
+  for (const consultor of Object.keys(PERCURSOS_ROTA)) {
+    const p = PERCURSOS_ROTA[consultor];
+    for (const sem of [p.semana1, p.semana2]) {
+      for (const cid of sem.cidades) {
+        const k = norm(cid).replace(/[^a-z0-9]/g, "");
+        if (k && !m[k]) m[k] = consultor; // primeiro vence (nao ha cidade repetida entre percursos)
+      }
+    }
+  }
+  _cidadePercursoIdx = m;
+  return m;
+}
+// Consultor responsavel por uma cidade pelo PERCURSO da operacao, ou "" se a
+// cidade nao esta em nenhum percurso.
+export function consultorPorPercurso(cidade?: string | null): string {
+  const k = norm(cidade || "").replace(/[^a-z0-9]/g, "");
+  return k ? (cidadePercursoIdx()[k] || "") : "";
+}
+
 // Mapa login (username) -> responsavel (carteira). Define quem, ao entrar, ja abre
 // o Follow-up filtrado pela propria carteira E fica restrito a ela (backend trava).
 // So estes 4 consultores sao restritos; todo o resto ve a base inteira (ver
