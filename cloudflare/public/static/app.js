@@ -1659,30 +1659,32 @@ const App = (() => {
     if (d.sem_faixa) faixaData.push(["Sem classificação", d.sem_faixa]);
     $("view-painel").innerHTML = `
       ${painelToolbar()}
-      <div class="card wide"><div class="hd"><h2>Origem dos leads${infoIco("De onde vêm os leads mapeados. VSM = portal Vivensis (origem VSM); Formulário = cadastro de credenciamento; Outros = prospecção, indicação e demais origens. Clique num card para ver os registros.", "Origem dos leads")}</h2></div><div class="bd">
-        <div class="statgrid">${blocoOrigem}</div>
-      </div></div>
-      <div class="card wide"><div class="hd"><h2>Status Vivensis${infoIco("Pendências operacionais dos parceiros no VSM (treino/contrato), lidas da planilha Capilaridade. 'Sem pendência' = etapas concluídas. Clique para ver os registros.", "Status Vivensis")}</h2></div><div class="bd">
-        <div class="statgrid" style="grid-template-columns:repeat(3,1fr)">${blocoVivensis}</div>
-      </div></div>
-      <div class="card wide"><div class="hd"><h2>Status VSM — leads de formulário${infoIco("Situação de aprovação no VSM, considerando APENAS os leads de origem Formulário. Aprovado = aprovado/credenciado; Reprovado = reprovado; Pendente = ainda sem decisão. Clique para ver os registros.", "Status VSM")}</h2></div><div class="bd">
-        <div class="statgrid" style="grid-template-columns:repeat(3,1fr)">${blocoVsm}</div>
-      </div></div>
-      <div class="card wide"><div class="hd"><h2>Status comercial${infoIco("Distribuição dos parceiros nas etapas de acompanhamento comercial (Follow-up). Clique num card para ver os registros.", "Status comercial")}</h2></div><div class="bd">
-        <div class="statgrid" style="grid-template-columns:repeat(5,1fr)">${blocoComercial}</div>
-      </div></div>
+      <div class="resumo-quad">
+        <div class="card quad"><div class="hd"><h2>Origem dos leads${infoIco("De onde vêm os leads mapeados. VSM = portal Vivensis (origem VSM); Formulário = cadastro de credenciamento; Outros = prospecção, indicação e demais origens. Clique num card para ver os registros.", "Origem dos leads")}</h2></div><div class="bd">
+          <div class="statgrid">${blocoOrigem}</div>
+        </div></div>
+        <div class="card quad"><div class="hd"><h2>Status Vivensis${infoIco("Pendências operacionais dos parceiros no VSM (treino/contrato), lidas da planilha Capilaridade. 'Sem pendência' = etapas concluídas. Clique para ver os registros.", "Status Vivensis")}</h2></div><div class="bd">
+          <div class="statgrid" style="grid-template-columns:repeat(3,1fr)">${blocoVivensis}</div>
+        </div></div>
+        <div class="card quad"><div class="hd"><h2>Status VSM — leads de formulário${infoIco("Situação de aprovação no VSM, considerando APENAS os leads de origem Formulário. Aprovado = aprovado/credenciado; Reprovado = reprovado; Pendente = ainda sem decisão. Clique para ver os registros.", "Status VSM")}</h2></div><div class="bd">
+          <div class="statgrid" style="grid-template-columns:repeat(3,1fr)">${blocoVsm}</div>
+        </div></div>
+        <div class="card quad"><div class="hd"><h2>Status comercial${infoIco("Distribuição dos parceiros nas etapas de acompanhamento comercial (Follow-up). Clique num card para ver os registros.", "Status comercial")}</h2></div><div class="bd">
+          <div class="statgrid" style="grid-template-columns:repeat(5,1fr)">${blocoComercial}</div>
+        </div></div>
+      </div>
       <div class="card"><div class="hd"><h2>Por status comercial${infoIco("Distribuição das empresas por etapa do funil comercial.", "Por status comercial")}</h2></div><div class="bd">${statusData.length ? chart(statusData, l => hexCor(corStatus(l))) : '<div class="empty">Sem dados.</div>'}</div></div>
       <div class="card"><div class="hd"><h2>Distribuição por estado</h2></div><div class="bd">${chart(ufData, () => "var(--accent)")}</div></div>
-      <div class="card wide"><div class="hd"><h2>Cobertura VSM por estado${infoIco("Quanto do universo de revendas do portal Vivensis/VSM já está mapeado na base, por estado. Barra = mapeadas ÷ universo conhecido.", "Cobertura VSM")}</h2></div><div class="bd">
+      <div class="card"><div class="hd"><h2>Cobertura VSM por estado${infoIco("Quanto do universo de revendas do portal Vivensis/VSM já está mapeado na base, por estado. Barra = mapeadas ÷ universo conhecido.", "Cobertura VSM")}</h2></div><div class="bd">
         ${chartCobertura(d.cobertura_vsm)}
         <div class="l" style="opacity:.7;margin-top:8px">${d.mapeadas_vsm_total || 0} de ${d.universo_vsm_total || 0} revendas do VSM mapeadas.</div>
       </div></div>
-      <div class="card wide"><div class="hd"><h2>Captação por formulário por estado${infoIco("Empresas captadas pelo formulário de credenciamento (origem = Formulário), por estado. Barra = volume relativo ao maior estado; % = participação no total captado por formulário.", "Captação por formulário")}</h2></div><div class="bd">
+      <div class="card"><div class="hd"><h2>Captação por formulário por estado${infoIco("Empresas captadas pelo formulário de credenciamento (origem = Formulário), por estado. Barra = volume relativo ao maior estado; % = participação no total captado por formulário.", "Captação por formulário")}</h2></div><div class="bd">
         ${chartOrigemForms(d.cobertura_vsm)}
         <div class="l" style="opacity:.7;margin-top:8px">${(d.cobertura_vsm || []).reduce((s, c) => s + (c.formulario || 0), 0)} empresas captadas pelo formulário de credenciamento (origem = Formulário).</div>
       </div></div>
-      <div class="card wide"><div class="hd"><h2>Por potencial de vendas/mês${infoIco("Quantas empresas há em cada faixa de potencial de venda. 'Sem classificação' = ainda sem faixa definida.", "Por potencial")}</h2></div><div class="bd">${faixaData.some(x => x[1] > 0) ? chart(faixaData, l => (B.faixa_hex && B.faixa_hex[l]) || "var(--muted)", { foraDaEscala: ["Sem classificação"] }) : '<div class="empty">Nenhuma empresa classificada por potencial ainda.</div>'}</div></div>
-      <div class="card wide"><div class="hd"><h2>Por segmento</h2></div><div class="bd">${segData.length ? chart(segData, () => "var(--brand2)") : '<div class="empty">Sem segmentos informados.</div>'}</div></div>
+      <div class="card"><div class="hd"><h2>Por potencial de vendas/mês${infoIco("Quantas empresas há em cada faixa de potencial de venda. 'Sem classificação' = ainda sem faixa definida.", "Por potencial")}</h2></div><div class="bd">${faixaData.some(x => x[1] > 0) ? chart(faixaData, l => (B.faixa_hex && B.faixa_hex[l]) || "var(--muted)", { foraDaEscala: ["Sem classificação"] }) : '<div class="empty">Nenhuma empresa classificada por potencial ainda.</div>'}</div></div>
+      <div class="card"><div class="hd"><h2>Por segmento</h2></div><div class="bd">${segData.length ? chart(segData, () => "var(--brand2)") : '<div class="empty">Sem segmentos informados.</div>'}</div></div>
       <div class="card wide"><div class="hd"><h2>Evolução mensal${infoIco("Novas empresas (leads) adicionadas e credenciamentos no VSM concluídos a cada mês. Os credenciamentos vêm da planilha oficial (coluna \"Cadastro feito em:\") e são contados pelo mês do cadastro, não da importação.", "Evolução mensal")}</h2></div><div class="bd">${chartMensal(d.serie_mensal)}</div></div>
       <div class="card wide"><div class="hd"><h2>Conversão de leads em credenciamentos${infoIco("Duas leituras da mesma série: o ACUMULADO mostra, de tudo que entrou, quanto já virou parceiro (visão de funil); a CONVERSÃO MENSAL mostra o ritmo mês a mês (credenciamentos ÷ leads do mês).", "Conversão")}</h2></div><div class="bd">${chartConversao(d.serie_mensal)}</div></div>`;
   }

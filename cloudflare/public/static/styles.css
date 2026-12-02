@@ -216,6 +216,23 @@ circle.mk:hover,circle.mk.hot{stroke:var(--brand);stroke-width:2.4}
 .view-painel{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
 @media(max-width:900px){.view-painel{grid-template-columns:1fr}}
 .view-painel .card.wide{grid-column:1/-1}
+/* Ritmo compacto uniforme em toda a aba Dashboard: mesmo espaçamento enxuto do
+   quadrante aplicado a todos os cards (cabeçalho e corpo mais justos), para a
+   página ter aparência executiva e consistente de cima a baixo. */
+.view-painel .card .hd{padding:9px 12px}
+.view-painel .card .bd{padding:11px 12px}
+/* Resumo geral em quadrantes 2x2: os 4 painéis-chave visíveis juntos, sem rolagem
+   vertical no desktop. Cada quadrante ocupa ~50% da largura e todos têm a mesma
+   altura (align:stretch), para simetria. Em telas estreitas, empilha em 1 coluna. */
+.resumo-quad{grid-column:1/-1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:stretch}
+.resumo-quad .card.quad{display:flex;flex-direction:column}
+.resumo-quad .card.quad .hd{padding:9px 12px}
+.resumo-quad .card.quad .bd{padding:10px;flex:1;display:flex;align-items:center}
+.resumo-quad .card.quad .statgrid{width:100%;gap:8px}
+.resumo-quad .stat{padding:9px 8px}
+.resumo-quad .stat .v{font-size:19px}
+.resumo-quad .stat .l{font-size:10.5px;line-height:1.25}
+@media(max-width:900px){.resumo-quad{grid-template-columns:1fr}}
 .statgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
 @media(max-width:700px){.statgrid{grid-template-columns:repeat(2,1fr)}}
 .stat{background:var(--soft);border:1px solid var(--line);border-radius:9px;padding:12px}
