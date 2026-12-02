@@ -4381,6 +4381,18 @@ function valorPorCabecalho(row: Row, ...nomes: string[]): any {
   return "";
 }
 
+// Dia (YYYY-MM-DD) do carimbo da coluna A. ATENCAO: o parse (parseArquivoRegistros
+// com raw) devolve a data/hora como SERIAL do Excel com fracao de hora; usar
+// dataParaIso aqui arredondaria (Math.round) e jogaria os formularios da TARDE pro
+// dia seguinte. Aqui a fracao e descartada com Math.floor (o dia e a parte inteira).
+// Para string ("DD/MM/YYYY HH:MM") cai no dataParaIso, que ja pega so a data.
+function parseCarimboDia(v: any): string {
+  if (typeof v === "number" && Number.isFinite(v) && v >= 1 && v <= 60000) {
+    return new Date(EXCEL_EPOCH + Math.floor(v) * 86400000).toISOString().slice(0, 10);
+  }
+  return dataParaIso(v);
+}
+
 // Le a planilha-mestre (so colunas da ROTA) e grava os formularios recebidos em
 // rota_credenciamentos. Idempotente: INSERT OR IGNORE por form_key => reenviar a
 // planilha nao duplica e PRESERVA ajustes manuais. Linhas ainda pendentes (nunca
@@ -4403,7 +4415,7 @@ async function ingestRotaDaPlanilha(db: D1Database, buf: ArrayBuffer): Promise<n
     const carimboRaw = valorPorCabecalho(row, "Carimbo de data/hora");
     const carimbo = String(carimboRaw ?? "").trim();
     if (!carimbo) continue;
-    const dia = dataParaIso(carimboRaw);
+    const dia = parseCarimboDia(carimboRaw);
     if (!dia) continue;
     const cidade = String(valorPorCabecalho(row, "Cidade(s) de cobertura") ?? "").trim();
     const uf = String(valorPorCabecalho(row, "UF") ?? "").trim().toUpperCase();
