@@ -53,11 +53,11 @@ $cfg = [ordered]@{
   # forma independente e so quando o SEU hash muda. O Worker roteia pelo nome:
   # o consolidado -> import de fichas; a planilha Vivensis -> ingestao por aba.
   ArquivosOficiais = @(
-    'Cadastros Starlink - consolidado Oficial.xlsx',
+    'Cadastros Starlink - consolidado Oficial.xlsm',
     'Vivensis_Instaladores_Status_Bradel.xlsx'
   )
   # Compat retro: se um config antigo so tiver "ArquivoMestre", ele e usado.
-  ArquivoMestre = 'Cadastros Starlink - consolidado Oficial.xlsx'
+  ArquivoMestre = 'Cadastros Starlink - consolidado Oficial.xlsm'
   ApiBase       = 'https://prospeccao-starlink.bradel.workers.dev'
   Token         = ''
 }
@@ -199,6 +199,30 @@ function Post-Ingest {
   }
 }
 
+# Casa um arquivo oficial na RAIZ da pasta de forma INSENSIVEL A EXTENSAO: o
+# nome-base (sem extensao) tem de bater e a extensao tem de ser de Excel. Assim a
+# troca de formato (.xlsx <-> .xlsm <-> .xls <-> .xlsb) NAO quebra o sync. O Worker
+# ja roteia pelo conteudo do nome (nao pela extensao) e o SheetJS le os 4 formatos.
+# Preferencia: (1) nome EXATO igual ao da config; (2) unico Excel com o mesmo
+# nome-base na raiz; se houver mais de um, usa o mais recente (mtime) e avisa.
+$ExtsExcel = @('.xlsx', '.xlsm', '.xlsb', '.xls')
+function Find-OficialKey {
+  param([hashtable]$Estado, [string]$NomeOficial, [string[]]$Exts)
+  $exato = $Estado.Keys | Where-Object { $_ -ieq $NomeOficial } | Select-Object -First 1
+  if ($exato) { return $exato }
+  $base = [System.IO.Path]::GetFileNameWithoutExtension($NomeOficial)
+  $cands = @($Estado.Keys | Where-Object {
+      ($_ -notmatch '\\') -and
+      ([System.IO.Path]::GetFileNameWithoutExtension($_) -ieq $base) -and
+      ($Exts -contains ([System.IO.Path]::GetExtension($_)).ToLower())
+    })
+  if ($cands.Count -eq 0) { return $null }
+  if ($cands.Count -eq 1) { return $cands[0] }
+  $escolha = $cands | Sort-Object { [DateTime]$Estado[$_].mtime } -Descending | Select-Object -First 1
+  Write-Log ("Mais de um Excel com nome-base '{0}' na raiz ({1}). Usando o mais recente: {2}." -f $base, ($cands -join ', '), $escolha) 'WARN'
+  return $escolha
+}
+
 # --------------------------------------------------------------------------
 # Execucao
 # --------------------------------------------------------------------------
@@ -270,17 +294,18 @@ Write-Log ("Varredura: {0} arquivos | novos={1} modificados={2} removidos={3} in
     $encontrados, $novos, $modificados, $removidos, $inalterados)
 
 # 3) Arquivos OFICIAIS: envia cada um que mudou (hash != ultimo enviado). Casa
-#    SOMENTE o arquivo na RAIZ da pasta (rel == nome), nunca homonimos em subpastas
-#    (ex.: BKP\Cadastros Starlink - consolidado Oficial.xlsx). Cada arquivo e
-#    independente: um pode mudar e o outro nao.
+#    SOMENTE o arquivo na RAIZ da pasta (Find-OficialKey ignora homonimos em
+#    subpastas, ex.: BKP\...), de forma INSENSIVEL A EXTENSAO (xlsx/xlsm/xls/xlsb)
+#    — a config pode listar qualquer uma. Cada arquivo e independente: um pode
+#    mudar e o outro nao.
 $oficiais = @($cfg.ArquivosOficiais | Where-Object { $_ })
 if (-not $oficiais -or $oficiais.Count -eq 0) { $oficiais = @($cfg.ArquivoMestre) }  # compat retro
 
 $algoMudou = $false; $algumErro = $false; $enviados = 0
 foreach ($nomeOficial in $oficiais) {
-  $chave = $estadoNovo.Keys | Where-Object { $_ -ieq $nomeOficial } | Select-Object -First 1
+  $chave = Find-OficialKey -Estado $estadoNovo -NomeOficial $nomeOficial -Exts $ExtsExcel
   if (-not $chave) {
-    Write-Log "Arquivo oficial nao encontrado na raiz da pasta: $nomeOficial" 'WARN'
+    Write-Log "Arquivo oficial nao encontrado na raiz da pasta: $nomeOficial (nenhum Excel com esse nome-base)" 'WARN'
     $algumErro = $true
     continue
   }
