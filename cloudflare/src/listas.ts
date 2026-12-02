@@ -14,17 +14,15 @@ export const UNIVERSO_VSM: Record<string, number> = {
   TO: 120,
 };
 
-// Classificacao comercial — pipeline principal (9 etapas).
-// Ordem = progressao no funil: contato -> atendimento -> cadastro/treino ->
-// parceiro/contrato -> pronto para venda; e as duas saidas (perdido/sem retorno).
+// Classificacao comercial — pipeline principal (5 etapas).
+// Simplificado em 2026-12-01: removidos "Preencher o VSM", "Em treinamento",
+// "Parceiro" e "Contrato assinado" (ver migration 0028). Ordem = progressao no
+// funil: contato -> atendimento -> pronto para venda; e as duas saidas
+// (perdido/sem retorno).
 // "Pronto para venda" e o estagio de CONVERSAO (ver metrica credenciados no index.ts).
 export const STATUS = [
   "Aguardando contato",
   "Em atendimento",
-  "Preencher o VSM",
-  "Em treinamento",
-  "Parceiro",
-  "Contrato assinado",
   "Pronto para venda",
   "Não interessado",
   "Sem retorno",
@@ -119,12 +117,12 @@ export const PERCURSOS_ROTA: Record<string, { semana1: PercursoSemana; semana2: 
     semana2: { regiao: "Itaituba / Oriximiná", cidades: ["Itaituba", "Oriximiná", "Óbidos", "Juruti"] },
   },
   "Leandro": {
-    semana1: { regiao: "Marabá, Tucuruí e Parauapebas", cidades: ["Marabá", "Itupiranga", "Jacundá", "Tucuruí", "Goianésia do Pará", "Novo Repartimento", "Pacajá", "Parauapebas", "Canaã dos Carajás", "Eldorado do Carajás"] },
+    semana1: { regiao: "Marabá, Tucuruí e Parauapebas", cidades: ["Marabá", "Itupiranga", "Jacundá", "Tucuruí", "Goianésia do Pará", "Novo Repartimento", "Pacajá", "Parauapebas", "Canaã dos Carajás", "Eldorado dos Carajás"] },
     semana2: { regiao: "Goiás", cidades: ["Rio Verde", "Jataí", "Mineiros", "Anápolis"] },
   },
   "Mateus": {
     semana1: { regiao: "Redenção, Tucumã e Xinguara", cidades: ["Redenção", "Ourilândia do Norte", "Tucumã", "São Félix do Xingu", "Xinguara", "Conceição do Araguaia", "Colmeia", "Guaraí"] },
-    semana2: { regiao: "Paraíso, Gurupi, Porto Nacional e Palmas", cidades: ["Paraíso", "Formoso", "Lagoa da Confusão", "Gurupi", "Porto Nacional", "Palmas"] },
+    semana2: { regiao: "Paraíso, Gurupi, Porto Nacional e Palmas", cidades: ["Paraíso do Tocantins", "Formoso do Araguaia", "Lagoa da Confusão", "Gurupi", "Porto Nacional", "Palmas"] },
   },
   "Ronaldo": {
     semana1: { regiao: "Imperatriz", cidades: ["Imperatriz", "Balsas", "Araguaína", "Açailândia"] },
@@ -158,6 +156,21 @@ function cidadePercursoIdx(): Record<string, string> {
 export function consultorPorPercurso(cidade?: string | null): string {
   const k = norm(cidade || "").replace(/[^a-z0-9]/g, "");
   return k ? (cidadePercursoIdx()[k] || "") : "";
+}
+
+// Lista achatada de todas as cidades de rota com o consultor dono (ambas as
+// semanas). Usada na aba ROTA para a atribuicao fuzzy (typo na cidade) e para a
+// aproximacao geografica (cidade fora da rota -> consultor da cidade de rota mais
+// proxima na mesma UF). Ver atribuirConsultorRota em index.ts.
+export function listaPercursoCidades(): { consultor: string; cidade: string }[] {
+  const out: { consultor: string; cidade: string }[] = [];
+  for (const consultor of Object.keys(PERCURSOS_ROTA)) {
+    const p = PERCURSOS_ROTA[consultor];
+    for (const sem of [p.semana1, p.semana2]) {
+      for (const cid of sem.cidades) out.push({ consultor, cidade: cid });
+    }
+  }
+  return out;
 }
 
 // Mapa login (username) -> responsavel (carteira). Define quem, ao entrar, ja abre
@@ -302,19 +315,20 @@ export const ETAPAS_FUNIL = [
   "Revenda cadastrada", "Primeira venda", "Revenda ativa", "Perdida/Descartada",
 ];
 
-// ---- Cores do mapa por status (legenda) ----
-// azul=inicio (contato/atendimento), amarelo=cadastro/treino, laranja=parceiro/contrato,
-// verde=pronto para venda (conversao), vermelho=perdido/sem retorno.
+// ---- Cores do mapa/bolinhas por status (legenda) ----
+// A partir de 2026-12-01 cada status tem uma cor DISTINTA (a cor e so visual,
+// NAO encoda mais "posicao no funil" — qualquer logica de negocio classifica por
+// NOME do status, nunca por cor):
+//   amarelo = Aguardando contato (pendente/a fazer); azul = Em atendimento;
+//   verde = Pronto para venda (conversao); vermelho = Nao interessado;
+//   laranja = Sem retorno.
+// (cinza ficou so como fallback de status desconhecido em corDoStatus.)
 export const STATUS_COR: Record<string, string> = {
-  "Aguardando contato": "azul",
+  "Aguardando contato": "amarelo",
   "Em atendimento": "azul",
-  "Preencher o VSM": "amarelo",
-  "Em treinamento": "amarelo",
-  "Parceiro": "laranja",
-  "Contrato assinado": "laranja",
   "Pronto para venda": "verde",
   "Não interessado": "vermelho",
-  "Sem retorno": "vermelho",
+  "Sem retorno": "laranja",
 };
 
 export const COR_HEX: Record<string, string> = {
@@ -326,12 +340,13 @@ export const COR_HEX: Record<string, string> = {
   cinza: "#9a948a",
 };
 
+// Legenda 1:1 — cada cor corresponde a exatamente um status (ver STATUS_COR).
 export const COR_LABEL: Record<string, string> = {
+  amarelo: "Aguardando contato",
+  azul: "Em atendimento",
   verde: "Pronto para venda",
-  azul: "Aguardando contato / em atendimento",
-  amarelo: "Preencher o VSM / em treinamento",
-  laranja: "Parceiro / contrato assinado",
-  vermelho: "Prospecção não concluída / perdida",
+  vermelho: "Não interessado",
+  laranja: "Sem retorno",
 };
 
 export function corDoStatus(status: string): string {

@@ -33,6 +33,11 @@ const App = (() => {
   let fuBusca = "";        // busca por nome da empresa no follow-up ("" = sem filtro)
   let ME = null;           // usuário logado (/api/me): { username, admin, must_change, responsavel }
   let MODAL_FECHAVEL = true; // o modal atual pode ser fechado? (1º acesso = não)
+  // Filtros interativos do Dashboard (aba Painel). Cada categoria é multi-seleção
+  // ([] = sem filtro = toda a operação). Combinam entre si: OR dentro da categoria,
+  // AND entre categorias — tudo resolvido pelo backend (construirWhere) para que os
+  // cards, os gráficos e o drill-down fiquem sempre sincronizados.
+  let painelF = { origem: [], pendencia: [], status_vsm: [], status: [], responsavel: [] };
   let apMetric = "empresas"; // métrica ativa no painel de indicadores ao lado do mapa
   let gerPeriodo = "7d";     // preset de período na aba Gerencial (hoje/ontem/7d/30d/custom)
   let gerInicio = "";        // intervalo personalizado (YYYY-MM-DD)
@@ -769,7 +774,7 @@ const App = (() => {
     // f-uf usa onchange=App.ufMudou() no HTML; os demais recarregam direto
     ["f-mr", "f-seg", "f-status", "f-faixa", "f-pend", "f-pendcad", "f-vendeu", "f-resp", "f-canal"].forEach(id => $(id).addEventListener("change", recarregar));
     ["f-cred", "f-pot", "f-tel"].forEach(id => $(id).addEventListener("change", recarregar));
-    $("legend").innerHTML = ["verde", "azul", "amarelo", "laranja", "vermelho"]
+    $("legend").innerHTML = ["amarelo", "azul", "verde", "vermelho", "laranja"]
       .map(c => `<span><i style="background:${hexCor(c)}"></i>${esc(B.cor_label[c])}</span>`).join("") +
       infoIco("Cor de cada ponto no mapa = status comercial da empresa. Use os filtros à esquerda para isolar um status.", "Legenda de status");
   }
@@ -810,10 +815,8 @@ const App = (() => {
     const [emp, mp, dsh] = await Promise.all(tasks);
     EMPRESAS = emp; MAP = mp; DASH = dsh;
     renderMapa(); renderLista(); renderApuracao();
-    // A barra de KPIs reflete o escopo da aba aberta: filtrada no Mapa, global nas demais.
+    // Se o Painel estiver aberto, repinta seus blocos com o escopo global.
     if (!$("view-painel").classList.contains("hidden")) renderPainel();
-    else if ($("view-mapa").classList.contains("hidden")) renderKPIsGlobal();
-    else renderKPIs();
     // Mantém o Follow-up e seu badge em sincronia após qualquer salvamento,
     // sem bloquear a atualização do mapa/lista (fire-and-forget).
     sincronizarFollowUp();
@@ -829,31 +832,6 @@ const App = (() => {
     FU = d;
     atualizarBadgeFollowUp(d);
     if (!$("view-followup").classList.contains("hidden")) renderFollowUp();
-  }
-
-  // ==================== KPIs ====================
-  // Busca o dashboard SEM filtros e pinta a barra com a visão geral da base.
-  // Usado nas abas que não são o Mapa (Painel, Follow-up, Prospecção, Gerencial),
-  // onde não há filtros à mostra — ali a barra representa o todo, não a seleção.
-  async function renderKPIsGlobal() {
-    try { renderKPIs(await (await fetch("/api/dashboard")).json()); }
-    catch { renderKPIs(); }
-  }
-
-  // Pinta a barra de KPIs a partir de `d` (padrão: DASH, que no Mapa já vem filtrado).
-  function renderKPIs(d = DASH) {
-    if (!d) return;
-    const cards = [
-      { v: d.total, l: "Empresas mapeadas", c: "var(--accent)", tip: "Total de empresas na visão atual: no Mapa reflete os filtros aplicados; nas demais abas mostra a base completa." },
-      { v: d.potenciais, l: "Potenciais", c: hexCor("azul"), tip: "Leads no início do funil (aguardando contato ou em atendimento)." },
-      { v: (d.em_negociacao || 0) + (d.aguardando || 0), l: "Em andamento", c: hexCor("amarelo"), tip: "Empresas ativas entre o lead e a venda: em cadastro/treinamento no VSM e também as já parceiras ou com contrato assinado." },
-      { v: d.credenciados, l: "Pronto p/ venda", c: hexCor("verde"), tip: "Revendas prontas para vender Starlink (estágio de conversão)." },
-      { v: d.municipios, l: "Municípios alcançados", c: "var(--muted)", tip: "Quantidade de municípios distintos com ao menos uma empresa mapeada." },
-      { v: d.taxa_conversao + "%", l: "Conversão → pronto p/ venda", c: hexCor("verde"), tip: "Percentual da base que chegou a 'Pronto para venda' (÷ total de empresas)." },
-    ];
-    $("kpibar").innerHTML = cards.map(k =>
-      `<div class="kpi"><div class="v" style="color:${k.c}">${k.v}</div><div class="l"><span class="dot" style="background:${k.c}"></span>${k.l}${k.tip ? infoIco(k.tip, k.l) : ""}</div></div>`
-    ).join("");
   }
 
   // ==================== NAVEGAÇÃO DO MAPA (pan / zoom) ====================
@@ -1214,14 +1192,14 @@ const App = (() => {
   ];
 
   // Vale 1 (ou 0) para uma empresa conforme a métrica selecionada.
-  // contatadas = saiu de "Aguardando contato"; qualificadas = em cadastro/treino/parceiro/
-  // contrato/pronto p/ venda (cores amarelo/laranja/verde); vendas = já fez venda.
+  // contatadas = saiu de "Aguardando contato"; qualificadas = oportunidade ativa que
+  // avançou (Em atendimento + Pronto para venda) — exclui as saídas Não interessado/
+  // Sem retorno; vendas = já fez venda. Classifica por NOME do status (a cor é só visual).
   function apVale(e, metric) {
     const st = String(e.status || "").trim();
-    const cor = corStatus(st);
     switch (metric) {
       case "contatadas":   return st && st !== "Aguardando contato" ? 1 : 0;
-      case "qualificadas": return (cor === "amarelo" || cor === "laranja" || cor === "verde") ? 1 : 0;
+      case "qualificadas": return (st === "Em atendimento" || st === "Pronto para venda") ? 1 : 0;
       case "vendas":       return e.ja_vendeu ? 1 : 0;
       default:             return 1; // empresas
     }
@@ -1474,43 +1452,224 @@ const App = (() => {
       <div class="vleg">
         <span><i style="background:${hexCor("azul")}"></i>Leads (novas empresas)</span>
         <span><i style="background:${hexCor("verde")}"></i>Credenciamentos</span>
+      </div>
+      <div class="chart-nota">
+        <p><i style="background:${hexCor("azul")}"></i><b>Leads</b> — empresas <b>novas</b> que entraram na prospecção no mês (topo do funil). Ainda não são parceiras.</p>
+        <p><i style="background:${hexCor("verde")}"></i><b>Credenciamentos</b> — empresas que <b>concluíram o cadastro no VSM</b> (ganharam o Nº Cad Vivensis). É a conversão em parceiro.</p>
+        <p class="obs">Um credenciamento pode vir de um lead de meses anteriores, então as duas barras de um mesmo mês <b>não são o mesmo grupo</b> de empresas — a distância entre elas é o seu ritmo de conversão.</p>
       </div>`;
   }
 
-  // Cartão de tempo médio de uma etapa do funil.
-  function tempoStat(label, t) {
-    const v = (t && t.dias != null) ? `${t.dias}<small> dias</small>` : "—";
-    const n = (t && t.n) ? `${t.n} empresa${t.n === 1 ? "" : "s"}` : "sem dados";
-    return `<div class="stat"><div class="v">${v}</div><div class="l">${esc(label)}</div><div class="l" style="opacity:.7">${n}</div></div>`;
+  // Bloco de CONVERSÃO (abaixo da Evolução mensal): duas leituras estratégicas da
+  // mesma série mensal — (1) ACUMULADO leads x credenciamentos (visão de funil: de
+  // tudo que entrou, quanto já virou parceiro) e (2) CONVERSÃO MENSAL % (ritmo:
+  // credenciamentos ÷ leads do mês; pode passar de 100% quando o mês fecha
+  // credenciamentos originados de leads anteriores — sinalizado com destaque).
+  function chartConversao(serie) {
+    if (!serie || !serie.length) return '<div class="empty">Sem dados suficientes para a conversão.</div>';
+    // Acumulados + conversão mensal % a partir da série.
+    let accL = 0, accC = 0;
+    const pts = serie.map(s => {
+      accL += (s.leads || 0); accC += (s.creds || 0);
+      return { mes: s.mes, l: accL, c: accC, leads: s.leads || 0, creds: s.creds || 0,
+               pct: (s.leads > 0) ? Math.round(s.creds / s.leads * 100) : null };
+    });
+    const g = pts[pts.length - 1];
+    const pctGeral = g.l ? Math.round(g.c / g.l * 100) : 0;
+    return `
+      <div class="conv-geral">
+        <div class="v">${pctGeral}%</div>
+        <div class="l">Conversão geral do período — <b>${g.c}</b> credenciamentos de <b>${g.l}</b> leads acumulados</div>
+      </div>
+      <div class="conv-sub">1) Acumulado — de tudo que entrou, quanto já virou parceiro</div>
+      ${svgFunilAcumulado(pts)}
+      <div class="vleg">
+        <span><i class="area" style="background:${hexCor("azul")}"></i>Leads acumulados (área)</span>
+        <span><i style="background:${hexCor("verde")}"></i>Credenciamentos acumulados (linha)</span>
+      </div>
+      <div class="conv-sub">2) Conversão mensal — credenciamentos ÷ leads de cada mês</div>
+      ${svgConversaoRitmo(pts)}
+      <div class="chart-nota"><p class="obs">A linha pontilhada marca <b>100%</b>. Quando a conversão ultrapassa 100%, o mês fechou mais credenciamentos do que leads novos — converteu leads de meses anteriores. Leitura de <b>ritmo</b>, não de funil.</p></div>`;
+  }
+
+  // Posições X de n pontos num eixo (centraliza quando só há 1 mês).
+  function eixoX(n, pl, iw) { return i => (n <= 1 ? pl + iw / 2 : pl + iw * i / (n - 1)); }
+
+  // Gráfico 1 (combi): ÁREA azul suave = leads acumulados (fundo) + LINHA verde com
+  // marcadores = credenciamentos acumulados por cima. Transmite o funil "fechando".
+  function svgFunilAcumulado(pts) {
+    const W = 680, H = 210, pl = 12, pr = 12, pt = 24, pb = 26;
+    const iw = W - pl - pr, ih = H - pt - pb, base = pt + ih, n = pts.length;
+    const yMax = Math.max(1, ...pts.map(p => p.l)); // leads é sempre o teto (acumulado)
+    const X = eixoX(n, pl, iw), Y = v => pt + ih * (1 - v / yMax);
+    const azul = hexCor("azul"), verde = hexCor("verde");
+    let area = `M ${X(0).toFixed(1)} ${base.toFixed(1)}`;
+    pts.forEach((p, i) => area += ` L ${X(i).toFixed(1)} ${Y(p.l).toFixed(1)}`);
+    area += ` L ${X(n - 1).toFixed(1)} ${base.toFixed(1)} Z`;
+    const lineLead = pts.map((p, i) => `${i ? "L" : "M"} ${X(i).toFixed(1)} ${Y(p.l).toFixed(1)}`).join(" ");
+    const lineCred = pts.map((p, i) => `${i ? "L" : "M"} ${X(i).toFixed(1)} ${Y(p.c).toFixed(1)}`).join(" ");
+    let marks = "";
+    pts.forEach((p, i) => {
+      const x = X(i), yc = Y(p.c), yl = Y(p.l);
+      const pct = p.l ? Math.round(p.c / p.l * 100) : 0;
+      marks += `<circle class="svg-dot cred" cx="${x.toFixed(1)}" cy="${yc.toFixed(1)}" r="3.6"><title>${rotuloMes(p.mes)}: ${p.c} credenciamentos de ${p.l} leads acumulados (${pct}%)</title></circle>`;
+      marks += `<text class="svg-val cred" x="${x.toFixed(1)}" y="${(yc - 8).toFixed(1)}">${p.c}</text>`;
+      marks += `<text class="svg-val lead" x="${x.toFixed(1)}" y="${(yl - 7).toFixed(1)}">${p.l}</text>`;
+      marks += `<text class="svg-xlbl" x="${x.toFixed(1)}" y="${(H - 8).toFixed(1)}">${rotuloMes(p.mes)}</text>`;
+    });
+    return `<svg class="svgchart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Acumulado de leads e credenciamentos">
+      <path d="${area}" fill="${azul}" opacity="0.15"/>
+      <path d="${lineLead}" fill="none" stroke="${azul}" stroke-width="1.5" opacity="0.55" stroke-linejoin="round"/>
+      <path d="${lineCred}" fill="none" stroke="${verde}" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+      ${marks}
+    </svg>`;
+  }
+
+  // Gráfico 2 (ritmo): LINHA única da conversão % por mês + linha de referência
+  // pontilhada em 100%. Sem barras/hachura — o cruzamento dos 100% fica elegante.
+  function svgConversaoRitmo(pts) {
+    const W = 680, H = 210, pl = 12, pr = 28, pt = 26, pb = 26;
+    const iw = W - pl - pr, ih = H - pt - pb, n = pts.length;
+    const vals = pts.map(p => p.pct).filter(v => v != null);
+    const yMax = Math.max(120, ...vals.map(v => Math.ceil(v / 20) * 20)); // teto com folga, passo 20
+    const X = eixoX(n, pl, iw), Y = v => pt + ih * (1 - v / yMax);
+    const verde = hexCor("verde");
+    const y100 = Y(100);
+    const ref = `<line class="svg-ref" x1="${pl}" y1="${y100.toFixed(1)}" x2="${(W - pr).toFixed(1)}" y2="${y100.toFixed(1)}"/>
+      <text class="svg-reflbl" x="${(W - pr + 4).toFixed(1)}" y="${(y100 + 3).toFixed(1)}">100%</text>`;
+    let d = "", started = false, marks = "";
+    pts.forEach((p, i) => {
+      const x = X(i);
+      marks += `<text class="svg-xlbl" x="${x.toFixed(1)}" y="${(H - 8).toFixed(1)}">${rotuloMes(p.mes)}</text>`;
+      if (p.pct == null) { started = false; return; } // sem leads: quebra a linha
+      const y = Y(p.pct), over = p.pct > 100;
+      d += `${started ? "L" : "M"} ${x.toFixed(1)} ${y.toFixed(1)} `;
+      started = true;
+      marks += `<circle class="svg-mark${over ? " over" : ""}" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4"><title>${rotuloMes(p.mes)}: ${p.pct}% — ${p.creds} credenciamentos ÷ ${p.leads} leads do mês${over ? " (ritmo acima de 100%: converteu leads de meses anteriores)" : ""}</title></circle>`;
+      marks += `<text class="svg-val conv" x="${x.toFixed(1)}" y="${(y - 10).toFixed(1)}">${p.pct}%</text>`;
+    });
+    return `<svg class="svgchart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Conversão mensal em porcentagem">
+      ${ref}
+      <path d="${d.trim()}" fill="none" stroke="${verde}" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+      ${marks}
+    </svg>`;
+  }
+
+  // Monta a querystring do Dashboard a partir dos filtros ativos (painelF). `over`
+  // (opcional) fixa UMA categoria num único valor — usado pelo clique num card, que
+  // significa "dentro dos filtros atuais, só este valor desta categoria". As chaves
+  // de painelF são exatamente os nomes dos params aceitos por construirWhere.
+  function painelQS(over) {
+    const f = {
+      origem: painelF.origem.slice(), pendencia: painelF.pendencia.slice(),
+      status_vsm: painelF.status_vsm.slice(), status: painelF.status.slice(),
+      responsavel: painelF.responsavel.slice(),
+    };
+    if (over && over.cat) f[over.cat] = [over.val];
+    const p = new URLSearchParams();
+    for (const k of ["origem", "pendencia", "status_vsm", "status", "responsavel"]) {
+      if (f[k] && f[k].length) p.set(k, f[k].join(","));
+    }
+    return p.toString();
+  }
+
+  // Alterna um valor numa categoria de filtro (multi-seleção) e repinta o Dashboard.
+  function painelToggle(cat, val) {
+    const arr = painelF[cat];
+    if (!arr) return;
+    const i = arr.indexOf(val);
+    if (i >= 0) arr.splice(i, 1); else arr.push(val);
+    renderPainel();
+  }
+  function painelLimpar() {
+    painelF = { origem: [], pendencia: [], status_vsm: [], status: [], responsavel: [] };
+    renderPainel();
+  }
+
+  // Barra de filtros do Dashboard: um grupo de "chips" multi-seleção por categoria.
+  function painelToolbar() {
+    const chip = (cat, val, label, color) => {
+      const on = (painelF[cat] || []).includes(val);
+      return `<button type="button" class="pf-chip${on ? " on" : ""}"${on && color ? ` style="--pc:${color}"` : ""}
+                aria-pressed="${on}" onclick="App.painelToggle('${cat}','${esc(val)}')">${esc(label)}</button>`;
+    };
+    const grupo = (titulo, cat, items) =>
+      `<div class="pf-grupo"><span class="pf-lbl">${esc(titulo)}</span>
+         <div class="pf-chips">${items.map(it => chip(cat, it.v, it.t, it.c)).join("")}</div></div>`;
+    const nAtivos = Object.values(painelF).reduce((s, a) => s + a.length, 0);
+    const consultores = (B.responsaveis || []).map(r => ({ v: r, t: r }));
+    return `<div class="card wide pf-card"><div class="bd">
+      <div class="pf-bar">
+        ${grupo("Origem", "origem", [{ v: "VSM", t: "VSM", c: hexCor("azul") }, { v: "Formulario", t: "Formulário", c: "var(--brand2)" }, { v: "Outros", t: "Outros", c: "var(--muted)" }])}
+        ${grupo("Status Vivensis", "pendencia", [{ v: "treinar", t: "Falta treinar", c: hexCor("azul") }, { v: "contrato", t: "Falta assinar contrato", c: hexCor("laranja") }, { v: "sem pendência", t: "Sem pendência", c: hexCor("verde") }])}
+        ${grupo("Status VSM", "status_vsm", [{ v: "aprovado", t: "Aprovado", c: hexCor("verde") }, { v: "reprovado", t: "Reprovado", c: hexCor("vermelho") }, { v: "pendente", t: "Pendente", c: hexCor("amarelo") }])}
+        ${grupo("Status comercial", "status", B.status.map(s => ({ v: s, t: s, c: hexCor(corStatus(s)) })))}
+        ${grupo("Consultor", "responsavel", consultores)}
+      </div>
+      <div class="pf-foot">
+        <span class="pf-info">${nAtivos ? `${nAtivos} filtro${nAtivos === 1 ? "" : "s"} ativo${nAtivos === 1 ? "" : "s"} — os indicadores abaixo refletem só a seleção.` : "Sem filtros — visão geral de toda a operação."}</span>
+        <button type="button" class="pf-clear" onclick="App.painelLimpar()"${nAtivos ? "" : " disabled"}>Limpar filtros</button>
+      </div>
+    </div></div>`;
   }
 
   async function renderPainel() {
     // O Painel é sempre a VISÃO GERAL da base — busca o dashboard sem filtros
-    // (o DASH em memória pode estar filtrado pela tela do Mapa) e repinta a barra
-    // de KPIs com esse mesmo escopo global, mantendo tudo coerente nesta aba.
+    // (o DASH em memória pode estar filtrado pela tela do Mapa), mantendo tudo
+    // coerente nesta aba.
     let d = DASH;
-    try { d = await (await fetch("/api/dashboard")).json(); } catch { d = DASH; }
+    // Dashboard dinâmico: respeita os filtros interativos (painelF). Sem filtro, a
+    // querystring é vazia e volta a visão geral de toda a operação.
+    try { d = await (await fetch("/api/dashboard?" + painelQS())).json(); } catch { d = DASH; }
     if (!d) return;
-    renderKPIs(d);
-    const emAndamento = (d.em_negociacao || 0) + (d.aguardando || 0);
-    const stats = [
-      ["Total mapeadas", d.total], ["Potenciais", d.potenciais], ["Em andamento", emAndamento],
-      ["Parceiros/contrato", d.aguardando], ["Pronto p/ venda", d.credenciados], ["Perdidos/sem retorno", d.perdidos],
-      ["Municípios", d.municipios], ["Microrregiões", d.microrregioes],
-      ["Já venderam", d.ja_venderam || 0],
-      ["Falta treinar", d.pend_treinar || 0, hexCor("azul")],
-      ["Falta assinar contrato", d.pend_contrato || 0, hexCor("laranja")],
-      ["Sem pendência", d.sem_pendencia || 0, hexCor("verde")],
-    ];
+    // Resumo geral em blocos (origem, status Vivensis, status VSM e status comercial).
+    // Cada card é clicável: abre a lista dos registros que o compõem (mesma regra de
+    // contagem no backend, via /api/empresas), JÁ com os filtros do Dashboard
+    // aplicados. `cR` recebe a CATEGORIA e o VALOR do card: ao clicar, o drill usa os
+    // filtros atuais com essa categoria fixada no valor do card (Total = sem fixar).
+    const ps = d.por_status || {};
+    const cR = (v, label, cat, val, color) =>
+      `<div class="stat clic" tabindex="0" role="button" aria-label="${esc(label)}: ${v} — ver registros"
+            onclick="App.drillResumo('${esc(label)}','${cat || ""}','${esc(val || "")}')"
+            onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}">
+         <div class="v"${color ? ` style="color:${color}"` : ""}>${v}</div><div class="l">${esc(label)}</div></div>`;
+    const blocoOrigem = [
+      cR(d.total || 0, "Total", "", "", ""),
+      cR(d.origem_vsm || 0, "VSM", "origem", "VSM", hexCor("azul")),
+      cR(d.origem_formulario || 0, "Formulário", "origem", "Formulario", "var(--brand2)"),
+      cR(d.origem_outros || 0, "Outros", "origem", "Outros", "var(--muted)"),
+    ].join("");
+    const blocoVivensis = [
+      cR(d.pend_treinar || 0, "Falta treinar", "pendencia", "treinar", hexCor("azul")),
+      cR(d.pend_contrato || 0, "Falta assinar contrato", "pendencia", "contrato", hexCor("laranja")),
+      cR(d.sem_pendencia || 0, "Sem pendência", "pendencia", "sem pendência", hexCor("verde")),
+    ].join("");
+    const blocoVsm = [
+      cR(d.vsm_aprovado || 0, "Aprovado", "status_vsm", "aprovado", hexCor("verde")),
+      cR(d.vsm_reprovado || 0, "Reprovado", "status_vsm", "reprovado", hexCor("vermelho")),
+      cR(d.vsm_pendente || 0, "Pendente", "status_vsm", "pendente", hexCor("amarelo")),
+    ].join("");
+    const blocoComercial = B.status
+      .map(s => cR(ps[s] || 0, s, "status", s, hexCor(corStatus(s))))
+      .join("");
     const statusData = B.status.map(s => [s, d.por_status[s] || 0]).filter(x => x[1] > 0);
     const ufData = B.ufs.map(u => [u, d.por_uf[u] || 0]);
     const segData = Object.entries(d.por_segmento);
     const faixaData = (B.faixas_potencial || []).map(f => [f, (d.por_faixa && d.por_faixa[f]) || 0]);
     if (d.sem_faixa) faixaData.push(["Sem classificação", d.sem_faixa]);
-    const tf = d.tempos_funil || {};
     $("view-painel").innerHTML = `
-      <div class="card wide"><div class="hd"><h2>Resumo geral</h2></div><div class="bd">
-        <div class="statgrid">${stats.map(s => `<div class="stat"><div class="v"${s[2] ? ` style="color:${s[2]}"` : ""}>${s[1]}</div><div class="l">${esc(s[0])}</div></div>`).join("")}</div>
+      ${painelToolbar()}
+      <div class="card wide"><div class="hd"><h2>Origem dos leads${infoIco("De onde vêm os leads mapeados. VSM = portal Vivensis (origem VSM); Formulário = cadastro de credenciamento; Outros = prospecção, indicação e demais origens. Clique num card para ver os registros.", "Origem dos leads")}</h2></div><div class="bd">
+        <div class="statgrid">${blocoOrigem}</div>
+      </div></div>
+      <div class="card wide"><div class="hd"><h2>Status Vivensis${infoIco("Pendências operacionais dos parceiros no VSM (treino/contrato), lidas da planilha Capilaridade. 'Sem pendência' = etapas concluídas. Clique para ver os registros.", "Status Vivensis")}</h2></div><div class="bd">
+        <div class="statgrid" style="grid-template-columns:repeat(3,1fr)">${blocoVivensis}</div>
+      </div></div>
+      <div class="card wide"><div class="hd"><h2>Status VSM — leads de formulário${infoIco("Situação de aprovação no VSM, considerando APENAS os leads de origem Formulário. Aprovado = aprovado/credenciado; Reprovado = reprovado; Pendente = ainda sem decisão. Clique para ver os registros.", "Status VSM")}</h2></div><div class="bd">
+        <div class="statgrid" style="grid-template-columns:repeat(3,1fr)">${blocoVsm}</div>
+      </div></div>
+      <div class="card wide"><div class="hd"><h2>Status comercial${infoIco("Distribuição dos parceiros nas etapas de acompanhamento comercial (Follow-up). Clique num card para ver os registros.", "Status comercial")}</h2></div><div class="bd">
+        <div class="statgrid" style="grid-template-columns:repeat(5,1fr)">${blocoComercial}</div>
       </div></div>
       <div class="card"><div class="hd"><h2>Por status comercial${infoIco("Distribuição das empresas por etapa do funil comercial.", "Por status comercial")}</h2></div><div class="bd">${statusData.length ? chart(statusData, l => hexCor(corStatus(l))) : '<div class="empty">Sem dados.</div>'}</div></div>
       <div class="card"><div class="hd"><h2>Distribuição por estado</h2></div><div class="bd">${chart(ufData, () => "var(--accent)")}</div></div>
@@ -1524,21 +1683,42 @@ const App = (() => {
       </div></div>
       <div class="card wide"><div class="hd"><h2>Por potencial de vendas/mês${infoIco("Quantas empresas há em cada faixa de potencial de venda. 'Sem classificação' = ainda sem faixa definida.", "Por potencial")}</h2></div><div class="bd">${faixaData.some(x => x[1] > 0) ? chart(faixaData, l => (B.faixa_hex && B.faixa_hex[l]) || "var(--muted)", { foraDaEscala: ["Sem classificação"] }) : '<div class="empty">Nenhuma empresa classificada por potencial ainda.</div>'}</div></div>
       <div class="card wide"><div class="hd"><h2>Por segmento</h2></div><div class="bd">${segData.length ? chart(segData, () => "var(--brand2)") : '<div class="empty">Sem segmentos informados.</div>'}</div></div>
-      <div class="card wide"><div class="hd"><h2>Funil de conversão${infoIco("Da base total até as empresas prontas para venda, passando pelas em andamento. A taxa mostra quantos % da base chegaram a 'Pronto para venda'.", "Funil de conversão")}</h2></div><div class="bd">
-        <div class="statgrid" style="grid-template-columns:1fr 1fr 1fr">
-          <div class="stat"><div class="v">${d.total}</div><div class="l">Base total</div></div>
-          <div class="stat"><div class="v" style="color:${hexCor("amarelo")}">${d.em_negociacao + d.aguardando}</div><div class="l">Em andamento</div></div>
-          <div class="stat"><div class="v" style="color:${hexCor("verde")}">${d.credenciados}</div><div class="l">Pronto p/ venda (${d.taxa_conversao}%)</div></div>
-        </div>
-      </div></div>
-      <div class="card wide"><div class="hd"><h2>Evolução mensal${infoIco("Novas empresas (leads) adicionadas e conversões (pronto para venda) fechadas a cada mês.", "Evolução mensal")}</h2></div><div class="bd">${chartMensal(d.serie_mensal)}</div></div>
-      <div class="card wide"><div class="hd"><h2>Tempo médio no funil${infoIco("Dias médios entre as etapas: do lead ao 1º contato, do lead até pronto p/ venda e de pronto p/ venda à 1ª venda.", "Tempo médio no funil")}</h2></div><div class="bd">
-        <div class="statgrid" style="grid-template-columns:1fr 1fr 1fr">
-          ${tempoStat("Lead → 1º contato", tf.lead_contato)}
-          ${tempoStat("Lead → pronto p/ venda", tf.lead_cred)}
-          ${tempoStat("Pronto p/ venda → 1ª venda", tf.cred_venda)}
-        </div>
-      </div></div>`;
+      <div class="card wide"><div class="hd"><h2>Evolução mensal${infoIco("Novas empresas (leads) adicionadas e credenciamentos no VSM concluídos a cada mês. Os credenciamentos vêm da planilha oficial (coluna \"Cadastro feito em:\") e são contados pelo mês do cadastro, não da importação.", "Evolução mensal")}</h2></div><div class="bd">${chartMensal(d.serie_mensal)}</div></div>
+      <div class="card wide"><div class="hd"><h2>Conversão de leads em credenciamentos${infoIco("Duas leituras da mesma série: o ACUMULADO mostra, de tudo que entrou, quanto já virou parceiro (visão de funil); a CONVERSÃO MENSAL mostra o ritmo mês a mês (credenciamentos ÷ leads do mês).", "Conversão")}</h2></div><div class="bd">${chartConversao(d.serie_mensal)}</div></div>`;
+  }
+
+  // Drill-down de um card do Resumo geral: abre a lista dos registros que compõem
+  // aquele número. Busca em /api/empresas com a MESMA querystring que o backend usa
+  // para contar (construirWhere), então a contagem do card bate com o que abre.
+  // `params` é a querystring (vazia = base inteira). Clicar numa linha fecha o modal
+  // e abre a ficha (respeita permissão de carteira — o backend decide o que devolve).
+  async function drillResumo(titulo, cat, val) {
+    // Mantém os filtros do Dashboard e, se o card tem categoria, fixa-a no valor dele
+    // (Total não tem categoria → usa só os filtros atuais). Mesma querystring que o
+    // backend conta, então a lista bate com o número do card.
+    const qs = painelQS(cat ? { cat, val } : null);
+    abrirModal(titulo, `<div class="empty">Carregando registros…</div>`);
+    let lista;
+    try { lista = await (await fetch("/api/empresas?" + qs)).json(); }
+    catch (e) { $("modal-b").innerHTML = `<div class="empty">Não foi possível carregar os registros.</div>`; return; }
+    if (!Array.isArray(lista) || !lista.length) {
+      $("modal-b").innerHTML = `<div class="empty">Nenhum registro para este indicador.</div>`;
+      return;
+    }
+    const rows = lista.map(e => {
+      const local = [cidadeCurta(e.cidade), e.uf].filter(Boolean).join(" · ") || "—";
+      return `<tr onclick="App.fecharModal();App.abrirFicha(${e.id})">
+        <td class="c-nome">${esc(e.nome_fantasia || e.razao_social || "—")}</td>
+        <td class="c-loc" title="${esc(e.cidade || "")}">${esc(local)}</td>
+        <td><span class="badge"><span class="d" style="background:${e.cor_hex}"></span>${esc(e.status || "")}</span></td>
+        <td class="c-resp">${esc(e.responsavel || "—")}</td>
+      </tr>`;
+    }).join("");
+    $("modal-tt").textContent = `${titulo} — ${lista.length} registro${lista.length === 1 ? "" : "s"}`;
+    $("modal-b").innerHTML =
+      `<div class="drill-wrap"><table class="tbl-emp drill"><thead><tr>
+         <th>Empresa</th><th>Cidade/UF</th><th>Status</th><th>Responsável</th></tr></thead>
+         <tbody>${rows}</tbody></table></div>`;
   }
 
   function view(v) {
@@ -1549,16 +1729,7 @@ const App = (() => {
     const views = { mapa: "view-mapa", painel: "view-painel", followup: "view-followup", prospec: "view-prospec", produtividade: "view-produtividade", rota: "view-rota", gerencial: "view-gerencial", concil: "view-concil" };
     Object.entries(views).forEach(([k, id]) => { const el = $(id); if (el) el.classList.toggle("hidden", k !== v); });
     ["mapa", "painel", "followup", "prospec", "produtividade", "rota", "gerencial", "concil"].forEach(k => { const t = $("tab-" + k); if (t) t.classList.toggle("on", k === v); });
-    // Barra de KPIs: filtrada no Mapa (acompanha a lista), global nas demais abas.
-    // Os cálculos seguem rodando (dados intactos); apenas escondemos a barra nas
-    // abas em que ela não deve aparecer — alteração puramente visual.
-    if (v === "painel") renderPainel();        // renderPainel já repinta a barra (global)
-    else if (v === "mapa") renderKPIs();       // DASH já está filtrado
-    else renderKPIsGlobal();
-    // Oculta o cabeçalho de indicadores nestas abas (visual apenas): Dashboard,
-    // Follow-up, Prospecção, Gerencial e Conciliação. Permanece no Mapa.
-    const KPI_OCULTO = ["painel", "followup", "prospec", "produtividade", "rota", "gerencial", "concil"];
-    if ($("kpibar")) $("kpibar").hidden = KPI_OCULTO.includes(v);
+    if (v === "painel") renderPainel();
     if (v === "followup") carregarFollowUp();
     if (v === "prospec") initProspec();
     if (v === "produtividade") renderProdutividade();
@@ -2032,7 +2203,7 @@ const App = (() => {
   function rotaPintar() {
     const d = ROTA; if (!d) return;
     $("view-rota").innerHTML =
-      rotaHeader(d) + rotaKpis(d) + rotaBarraGeral(d) + rotaConsultores(d) + rotaPercursos(d) + rotaDiario(d);
+      rotaHeader(d) + rotaKpis(d) + rotaBarraGeral(d) + rotaPendencias(d) + rotaConsultores(d) + rotaPercursos(d) + rotaDiario(d);
   }
 
   // --- Cabeçalho: período + "DIA X DE N" + datas + config (gestão) ---
@@ -2052,7 +2223,7 @@ const App = (() => {
         <div class="rota-head-main">
           ${diaBadge}
           <div class="rota-head-info">
-            <h2>Rota — operação de campo ${infoIco("Acompanhamento em tempo real dos credenciamentos dos 5 consultores durante a operação de campo. Um credenciamento válido é a ficha que recebeu o ID VSM. O dia de cada credenciamento vem da data de credenciamento (ou da detecção diária na planilha mestre). É um painel de monitoramento: não cria cadastros nem altera o fluxo.", "Rota")}</h2>
+            <h2>Rota — operação de campo ${infoIco("Acompanhamento automático dos credenciamentos dos 5 consultores em campo. Um credenciamento = um formulário recebido na planilha oficial; o DIA vem do carimbo de data/hora (coluna A) e a CIDADE (coluna AC) é cruzada com o percurso de cada consultor (com aproximação geográfica). Atualiza sozinho nos horários em que a planilha é sincronizada. É um painel de monitoramento: não cria cadastros nem altera o fluxo.", "Rota")}</h2>
             <div class="rota-datas">
               <span>Início: <b>${rData(c.inicio)}</b></span>
               <span>Encerramento previsto: <b>${rData(c.fim)}</b></span>
@@ -2070,7 +2241,7 @@ const App = (() => {
   function rotaKpis(d) {
     const cards = [
       { v: rInt(d.meta_total), l: "Meta total", h: `Credenciamentos esperados na operação (${d.config.dias} dias úteis × ${d.meta_dia_equipe}/dia).` },
-      { v: rInt(d.realizados), l: "Realizados", h: "Credenciamentos válidos (com ID VSM) já realizados pela equipe dentro do período." },
+      { v: rInt(d.realizados), l: "Realizados", h: "Formulários recebidos (pelo carimbo da coluna A) e atribuídos à equipe dentro do período. Não inclui pendências de conferência." },
       { v: rPct(d.progresso), l: "Progresso geral", h: "Percentual da meta total já concluído." },
       { v: rInt(d.faltam), l: "Faltam", h: "Quanto falta para atingir a meta total." },
       { v: rNum(d.media_diaria), l: "Média diária", h: "Média de credenciamentos por dia útil decorrido da operação." },
@@ -2127,7 +2298,7 @@ const App = (() => {
     }).join("");
     return `
       <section class="card wide">
-        <div class="hd"><h2>Desempenho por consultor ${infoIco("Cada card mostra os credenciamentos do consultor, a meta individual do período, o percentual, quanto falta e a média diária. O crédito segue o PERCURSO: o credenciamento conta para o consultor cuja rota inclui a cidade (quem foi a campo ali); cidade fora dos percursos cai na carteira. Ordenados do maior para o menor — o topo é quem lidera.", "Desempenho por consultor")}</h2>
+        <div class="hd"><h2>Desempenho por consultor ${infoIco("Cada card mostra os credenciamentos do consultor, a meta individual do período, o percentual, quanto falta e a média diária. O crédito segue a CIDADE do credenciamento: conta para o consultor cujo percurso inclui a cidade; se a cidade estiver fora da rota, vai para o consultor da cidade de rota mais próxima (aproximação geográfica na mesma UF); se ainda assim não casar, vira pendência de conferência. Ordenados do maior para o menor — o topo é quem lidera.", "Desempenho por consultor")}</h2>
           <span class="map-ctx">Meta individual: ${rInt(d.meta_individual)} (${d.meta_individual_dia}/dia × ${d.config.dias} dias) · ordenado por credenciamentos</span>
         </div>
         <div class="bd"><div class="rota-cons-grid">${cards}</div></div>
@@ -2219,6 +2390,57 @@ const App = (() => {
   function rotaToggleDia(dia) {
     rotaDiaAberto = (rotaDiaAberto === dia ? null : dia);
     rotaPintar();
+  }
+
+  // --- Fila de pendências de conferência (seção 5 do brief) ---
+  // Credenciamentos cuja cidade não casou com percurso nem com a aproximação
+  // geográfica. Não contam para ninguém até a gestão atribuir manualmente.
+  function rotaPendencias(d) {
+    const pend = d.pendentes || [];
+    if (!pend.length) return "";
+    const pode = rPodeConfig();
+    const linhas = pend.map(p => {
+      const acts = pode
+        ? `<select class="rota-pend-sel" id="rpsel-${p.id}">
+             <option value="">— escolher consultor —</option>
+             ${(d.equipe || []).map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join("")}
+           </select>
+           <button class="btn sm primary" onclick="App.rotaAtribuirPendencia(${p.id})">Atribuir</button>`
+        : `<span class="rota-pend-wait">aguardando conferência</span>`;
+      return `
+        <div class="rota-pend-row">
+          <span class="rpc-dia">${rData(p.dia)}</span>
+          <span class="rpc-cid">${esc(p.cidade || "—")}${p.uf ? " / " + esc(p.uf) : ""}</span>
+          <span class="rpc-nome">${esc(p.nome || "")}</span>
+          <span class="rpc-acts">${acts}</span>
+        </div>`;
+    }).join("");
+    const aviso = pode
+      ? "Confira a cidade e atribua ao consultor responsável pelo percurso. A atribuição é preservada nos próximos sincronismos."
+      : "A gestão fará a conferência e a atribuição destes credenciamentos.";
+    return `
+      <section class="card wide rota-pend">
+        <div class="hd">
+          <h2>Pendências de conferência <span class="rota-pend-badge">${pend.length}</span> ${infoIco("Credenciamentos (formulários recebidos) cuja cidade não casou com nenhum percurso nem com a aproximação geográfica. Não entram no crédito de nenhum consultor até serem atribuídos manualmente. Depois de atribuídos, a escolha é respeitada a cada sincronismo da planilha.", "Pendências de conferência")}</h2>
+          <span class="map-ctx">${aviso}</span>
+        </div>
+        <div class="bd"><div class="rota-pend-list">${linhas}</div></div>
+      </section>`;
+  }
+
+  // Atribui manualmente uma pendência a um consultor (só gestão).
+  async function rotaAtribuirPendencia(id) {
+    const sel = $("rpsel-" + id);
+    const consultor = sel ? sel.value : "";
+    if (!consultor) { toast("Escolha o consultor."); return; }
+    const r = await fetch(`/api/rota/pendencia/${id}/atribuir`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ consultor }),
+    });
+    const js = await r.json().catch(() => ({}));
+    if (!r.ok) { toast(js.erro || "Falha ao atribuir."); return; }
+    toast("Credenciamento atribuído a " + consultor + ".");
+    renderRota();
   }
 
   // Configuração do período (data início + nº dias úteis) — modal, só gestão.
@@ -3906,6 +4128,7 @@ const App = (() => {
   return {
     init, view, ufMudou, limparFiltros, buscaDebounced, tema,
     abrirFicha, novaEmpresa, editarFicha, verFicha, fecharDrawer, salvar, setStatus, aplicarFaixaSugerida, desbloquearCampo,
+    drillResumo, painelToggle, painelLimpar,
     novoContato, cancelarContato, addContato, delContato, addFilial, delFilial, excluir, realce,
     apMetrica, apSelUF,
     exportar, modelo, abrirImport, fazerImport,
@@ -3921,7 +4144,7 @@ const App = (() => {
     carregarConciliacao, concilAprovar, concilRejeitar, concilVarredura,
     prodFiltrar, prodLimpar, prodUf, prodSort, prodExport,
     instFiltrar, instLimpar, instExport, instScroll,
-    rotaToggleDia, rotaConfig, rotaSalvarConfig,
+    rotaToggleDia, rotaConfig, rotaSalvarConfig, rotaAtribuirPendencia,
   };
 })();
 

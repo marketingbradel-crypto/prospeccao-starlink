@@ -53,6 +53,14 @@ const CAMPOS_TEXTO = new Set([
 const CAMPOS_BOOL = new Set(["trabalha_telecom", "ja_starlink", "exp_antenas", "equipe_tecnica", "loja_fisica", "possui_estoque", "ja_vendeu"]);
 const CAMPOS_INT = new Set(["qtd_filiais", "ativacoes_mes", "ativacoes_acum"]);
 const CAMPOS_FLOAT = new Set(["latitude", "longitude"]);
+// Campos de DATA do funil que o import persiste normalizando para "YYYY-MM-DD"
+// (via dataParaIso): a planilha-mestre entrega datas como serial do Excel, e textos
+// nao-data viram "". data_ultimo_contato/proxima_acao_data ficam de FORA (seguem o
+// tratamento de texto em CAMPOS_TEXTO). data_cred alimenta a barra de credenciamentos.
+const CAMPOS_DATA = new Set([
+  "data_lead", "data_primeiro_contato", "data_apresentacao", "data_interesse",
+  "data_cadastro", "data_inicio_cred", "data_cred", "data_primeira_venda", "data_ultima_venda",
+]);
 
 // Campos CADASTRAIS cuja AUTORIDADE e a planilha oficial da pasta de rede: no
 // sync/import um valor novo nao-vazio SOBRESCREVE o existente (celula vazia nunca
@@ -143,6 +151,33 @@ function diasEntre(a: any, b: any): number | null {
 
 function soDigitos(s: any): string {
   return String(s ?? "").replace(/\D/g, "");
+}
+
+// Normaliza um valor de data (de planilha/CSV) para "YYYY-MM-DD" (ou "" se nao for
+// data). O parser de .xlsx (SheetJS, sem cellDates) entrega datas como SERIAL do
+// Excel (ex.: 46267) e textos nao-data como string (ex.: "Inapto CNAE"); as datas
+// ja normalizadas chegam ISO. Regras: serial -> data (epoca 1899-12-30, a mesma do
+// Excel para datas pos-1900); "YYYY-MM-DD..." -> fatia; "dd/mm/aaaa" -> reordena;
+// qualquer outra coisa -> "" (texto nao-data e vazio nao viram data).
+const EXCEL_EPOCH = Date.UTC(1899, 11, 30);
+function dataParaIso(v: any): string {
+  if (v == null || v === "") return "";
+  if (typeof v === "number" && Number.isFinite(v)) {
+    // Serial plausivel (evita tratar um "numero de cadastro" solto como data).
+    if (v < 1 || v > 60000) return "";
+    return new Date(EXCEL_EPOCH + Math.round(v) * 86400000).toISOString().slice(0, 10);
+  }
+  if (v instanceof Date && !isNaN(v.getTime())) return v.toISOString().slice(0, 10);
+  const s = String(v).trim();
+  const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+  if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+  const br = /^(\d{1,2})\/(\d{1,2})\/(\d{2,4})/.exec(s);
+  if (br) {
+    let [, d, m, y] = br;
+    const yy = y.length === 2 ? `20${y}` : y.padStart(4, "0");
+    return `${yy}-${m.padStart(2, "0")}-${d.padStart(2, "0")}`;
+  }
+  return "";
 }
 
 // --------------------------------------------------------------------------
@@ -248,6 +283,8 @@ function montarEmpresa(data: Row, novo = true): Row {
   for (const k of CAMPOS_BOOL) if (k in data) e[k] = toBoolInt(data[k]);
   for (const k of CAMPOS_INT) if (k in data) e[k] = toInt(data[k]);
   for (const k of CAMPOS_FLOAT) if (k in data) e[k] = toFloat(data[k]);
+  // Datas do funil: normaliza para ISO (serial do Excel -> data; texto nao-data -> "").
+  for (const k of CAMPOS_DATA) if (k in data) e[k] = dataParaIso(data[k]);
 
   // Microrregiao automatica a partir do municipio + UF
   const muni = e.cidade ?? data.cidade;
@@ -338,15 +375,16 @@ function normIdVsm(s: any): string {
   return m ? m[0] : "";
 }
 
-// Rank do status no funil para decidir "mais avancado" numa fusao: as 7 etapas
-// positivas em ordem (Aguardando contato=1 ... Pronto para venda=7); as duas
+// Rank do status no funil para decidir "mais avancado" numa fusao: as etapas
+// positivas em ordem (Aguardando contato=1 ... Pronto para venda=3); as duas
 // saidas (Nao interessado / Sem retorno) ficam em 1.5 — um toque humano que vence
 // o default "Aguardando contato" mas perde para progresso positivo real
 // (Em atendimento em diante). Status desconhecido/vazio = 0.
 function rankStatusComercial(s: any): number {
-  const i = L.STATUS.indexOf(String(s ?? "").trim());
-  if (i < 0) return 0;
-  return i <= 6 ? i + 1 : 1.5;
+  const st = String(s ?? "").trim();
+  if (st === "Não interessado" || st === "Sem retorno") return 1.5;
+  const i = L.STATUS.indexOf(st);
+  return i < 0 ? 0 : i + 1;
 }
 
 // Normaliza qualquer texto livre de origem para o vocabulario canonico do app
@@ -640,6 +678,70 @@ async function logSeguranca(c: any, acao: string, extra: Partial<Aud> = {}): Pro
 }
 
 // --------------------------------------------------------------------------
+// Classificacoes dos blocos do Dashboard (origem e status VSM). Ficam aqui para
+// que a CONTAGEM (dashboard) e o FILTRO da lista (construirWhere) usem exatamente
+// a mesma regra — nenhum numero de card diverge dos registros que ele abre.
+// --------------------------------------------------------------------------
+// ORIGEM do lead: VSM (origem_contato comeca com "VSM": "VSM Vivensis"/"VSM"),
+// Formulario (comeca com "formul") ou Outros (qualquer outra origem/vazio).
+function classeOrigem(o: any): "VSM" | "Formulario" | "Outros" {
+  const s = String(o ?? "").trim();
+  if (s.toUpperCase().startsWith("VSM")) return "VSM";
+  if (s.toLowerCase().startsWith("formul")) return "Formulario";
+  return "Outros";
+}
+const SQL_ORIGEM: Record<string, string> = {
+  VSM: "UPPER(COALESCE(origem_contato,'')) LIKE 'VSM%'",
+  Formulario: "LOWER(COALESCE(origem_contato,'')) LIKE 'formul%'",
+  Outros:
+    "NOT (UPPER(COALESCE(origem_contato,'')) LIKE 'VSM%') AND NOT (LOWER(COALESCE(origem_contato,'')) LIKE 'formul%')",
+};
+
+// STATUS VSM (aprovacao no portal) — aplicado SO aos leads de formulario no
+// Dashboard. Fonte: status_vivensis (import WFM = APROVADO/REPROVADO/PENDENTE;
+// valores legados Credenciada/Em credenciamento/Sem credenciamento). Regra
+// (decisao 2026-12-01): Aprovado = APROVADO ou Credenciada; Reprovado = REPROVADO;
+// Pendente = todo o resto (aguardando decisao: PENDENTE, Em/Sem credenciamento,
+// vazio) — assim cada lead de formulario cai em exatamente um balde.
+function classeStatusVsm(sv: any): "Aprovado" | "Reprovado" | "Pendente" {
+  const s = String(sv ?? "").trim().toUpperCase();
+  if (s.startsWith("APROV") || s === "CREDENCIADA") return "Aprovado";
+  if (s.startsWith("REPROV")) return "Reprovado";
+  return "Pendente";
+}
+const SV_APROVADO = "(UPPER(COALESCE(status_vivensis,'')) LIKE 'APROV%' OR UPPER(COALESCE(status_vivensis,''))='CREDENCIADA')";
+const SV_REPROVADO = "UPPER(COALESCE(status_vivensis,'')) LIKE 'REPROV%'";
+const SQL_STATUS_VSM: Record<string, string> = {
+  aprovado: SV_APROVADO,
+  reprovado: SV_REPROVADO,
+  pendente: `NOT ${SV_APROVADO} AND NOT (${SV_REPROVADO})`,
+};
+
+// Divide um valor de filtro multi-selecao (ex.: "VSM,Formulario") em tokens. Um
+// valor sem virgula vira uma lista de um item — 100% compativel com os filtros de
+// valor unico ja enviados pela tela do Mapa.
+function splitMulti(v: any): string[] {
+  return String(v ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+}
+
+// Fragmento SQL da pendencia VSM para UM token. Aceita tanto a palavra-chave
+// (treinar/contrato/sem pendencia) quanto o texto completo da planilha ("Falta
+// treinar e assinar contrato" -> exige as DUAS pendencias). Casa por trecho, igual
+// ao follow-up e as contagens do dashboard. Retorna null se o token nao for
+// reconhecido (o chamador cai para igualdade exata).
+function fragPendencia(tok: string): string | null {
+  const p = tok.toLowerCase();
+  const temTreinar = p.includes("treinar");
+  const temContrato = p.includes("contrato") || p.includes("assinar");
+  if (temTreinar && temContrato)
+    return "(lower(pendencia_vsm) LIKE '%treinar%' AND (lower(pendencia_vsm) LIKE '%contrato%' OR lower(pendencia_vsm) LIKE '%assinar%'))";
+  if (temTreinar) return "lower(pendencia_vsm) LIKE '%treinar%'";
+  if (temContrato) return "(lower(pendencia_vsm) LIKE '%contrato%' OR lower(pendencia_vsm) LIKE '%assinar%')";
+  if (p.includes("sem pend")) return "lower(pendencia_vsm) LIKE 'sem pend%'";
+  return null;
+}
+
+// --------------------------------------------------------------------------
 // Filtros de listagem
 // --------------------------------------------------------------------------
 function construirWhere(q: Record<string, string | undefined>): { clause: string; params: any[] } {
@@ -653,36 +755,55 @@ function construirWhere(q: Record<string, string | undefined>): { clause: string
   if (muni) { where.push("cidade=?"); params.push(muni); }
   const seg = limpar(q.segmento);
   if (seg) { where.push("segmento=?"); params.push(seg); }
+  // Status comercial — aceita multi-selecao (varios status -> OR, via IN).
   const status = limpar(q.status);
-  if (status) { where.push("status=?"); params.push(status); }
+  if (status) {
+    const vals = splitMulti(status);
+    if (vals.length === 1) { where.push("status=?"); params.push(vals[0]); }
+    else if (vals.length) { where.push(`status IN (${vals.map(() => "?").join(",")})`); params.push(...vals); }
+  }
+  // Origem do lead (bloco do Dashboard): VSM | Formulario | Outros. Multi -> OR.
+  const origem = limpar(q.origem);
+  if (origem) {
+    const frags = splitMulti(origem).map((t) => SQL_ORIGEM[t]).filter(Boolean);
+    if (frags.length) where.push("(" + frags.join(" OR ") + ")");
+  }
+  // Status VSM (aprovacao): EXCLUSIVO dos leads de formulario (regra do bloco), por
+  // isso embute a restricao de origem aqui. Multi-selecao -> OR entre os status.
+  const statusVsm = limpar(q.status_vsm);
+  if (statusVsm) {
+    const frags = splitMulti(statusVsm).map((t) => SQL_STATUS_VSM[t.toLowerCase()]).filter(Boolean);
+    if (frags.length) {
+      where.push("LOWER(COALESCE(origem_contato,'')) LIKE 'formul%'");
+      where.push("(" + frags.join(" OR ") + ")");
+    }
+  }
   const canal = limpar(q.canal);
   if (canal) { where.push("canal=?"); params.push(canal); }
+  // Consultor responsavel — aceita multi-selecao (varios consultores -> OR, via IN).
   const resp = limpar(q.responsavel);
-  if (resp) { where.push("responsavel=?"); params.push(resp); }
+  if (resp) {
+    const vals = splitMulti(resp);
+    if (vals.length === 1) { where.push("responsavel=?"); params.push(vals[0]); }
+    else if (vals.length) { where.push(`responsavel IN (${vals.map(() => "?").join(",")})`); params.push(...vals); }
+  }
   const prio = limpar(q.prioridade);
   if (prio) { where.push("prioridade=?"); params.push(prio); }
   const faixa = limpar(q.faixa);
   if (faixa) { where.push("faixa_potencial=?"); params.push(faixa); }
+  // Pendência (VSM) casa por PALAVRA-CHAVE, não igualdade exata — mesma regra do
+  // follow-up e das contagens do dashboard. Assim "Falta treinar" também traz
+  // "Falta treinar e assinar contrato" (que soma as duas pendências), e os três
+  // lugares devolvem o mesmo conjunto. Multi-selecao -> OR entre os tokens.
   const pend = limpar(q.pendencia);
   if (pend) {
-    // Pendência casa por PALAVRA-CHAVE, não igualdade exata — mesma regra do
-    // follow-up e das contagens do dashboard. Assim "Falta treinar" também traz
-    // "Falta treinar e assinar contrato" (que soma as duas pendências), e os três
-    // lugares passam a devolver o mesmo conjunto.
-    const p = pend.toLowerCase();
-    const temTreinar = p.includes("treinar");
-    const temContrato = p.includes("contrato") || p.includes("assinar");
-    if (temTreinar && temContrato) {
-      where.push("(lower(pendencia_vsm) LIKE '%treinar%' AND (lower(pendencia_vsm) LIKE '%contrato%' OR lower(pendencia_vsm) LIKE '%assinar%'))");
-    } else if (temTreinar) {
-      where.push("lower(pendencia_vsm) LIKE '%treinar%'");
-    } else if (temContrato) {
-      where.push("(lower(pendencia_vsm) LIKE '%contrato%' OR lower(pendencia_vsm) LIKE '%assinar%')");
-    } else if (p.includes("sem pend")) {
-      where.push("lower(pendencia_vsm) LIKE 'sem pend%'");
-    } else {
-      where.push("pendencia_vsm=?"); params.push(pend);
+    const parts: string[] = [];
+    for (const tok of splitMulti(pend)) {
+      const frag = fragPendencia(tok);
+      if (frag) parts.push(frag);
+      else { parts.push("pendencia_vsm=?"); params.push(tok); }
     }
+    if (parts.length) where.push("(" + parts.join(" OR ") + ")");
   }
   const pendCad = limpar(q.pendencia_cad);
   if (pendCad) { where.push("pendencia_cadastro=?"); params.push(pendCad); }
@@ -2005,6 +2126,10 @@ app.get("/api/dashboard", async (c) => {
   const municipios = new Set<string>();
   const microrregioes = new Set<string>();
   let credenciados = 0, emNegociacao = 0, aguardando = 0, potenciais = 0, perdidos = 0;
+  // Blocos do Dashboard: ORIGEM do lead (VSM/Formulario/Outros) e STATUS VSM
+  // (aprovacao) apurado SO sobre os de origem formulario.
+  let origemVsm = 0, origemForm = 0, origemOutros = 0;
+  let vsmAprovado = 0, vsmReprovado = 0, vsmPendente = 0;
   // Classificacao comercial: distribuicao por faixa de potencial e quem ja vendeu.
   const porFaixa: Record<string, number> = {};
   for (const f of L.FAIXAS_POTENCIAL) porFaixa[f] = 0;
@@ -2028,16 +2153,28 @@ app.get("/api/dashboard", async (c) => {
     if (uf && ehVsm) porUfVsm[uf] = (porUfVsm[uf] ?? 0) + 1;
     const ehForm = String(r.origem_contato || "").trim().toLowerCase().startsWith("formul");
     if (uf && ehForm) porUfForm[uf] = (porUfForm[uf] ?? 0) + 1;
+    // Bloco "Origem dos leads". Para os de FORMULARIO, tambem apura o status de
+    // aprovacao no VSM (bloco "Status VSM") — so eles possuem esse acompanhamento.
+    if (ehVsm) origemVsm += 1;
+    else if (ehForm) {
+      origemForm += 1;
+      const cs = classeStatusVsm(r.status_vivensis);
+      if (cs === "Aprovado") vsmAprovado += 1;
+      else if (cs === "Reprovado") vsmReprovado += 1;
+      else vsmPendente += 1;
+    } else origemOutros += 1;
     const seg = r.segmento || "—";
     porSegmento[seg] = (porSegmento[seg] ?? 0) + 1;
     if (r.cidade) municipios.add(`${uf}|${primeiraCidade(r.cidade).toLowerCase()}`);
     if (r.microrregiao) microrregioes.add(`${uf}|${r.microrregiao}`);
-    const cor = L.corDoStatus(st);
+    // Buckets do funil por NOME do status (nao por cor — a cor virou so visual em
+    // 2026-12-01). Pipeline simplificado: Aguardando contato + Em atendimento =
+    // potenciais; Pronto para venda = conversao; Nao interessado + Sem retorno =
+    // perdidos. emNegociacao/aguardando (KPIs "Em andamento"/"Parceiros") nao tem
+    // status correspondente no modelo novo -> ficam 0 ate a usuaria redefinir o Painel.
     if (st === "Pronto para venda") credenciados += 1;
-    else if (cor === "amarelo") emNegociacao += 1;
-    else if (cor === "laranja") aguardando += 1;
-    else if (cor === "azul") potenciais += 1;
-    else if (cor === "vermelho") perdidos += 1;
+    else if (st === "Não interessado" || st === "Sem retorno") perdidos += 1;
+    else if (st === "Aguardando contato" || st === "Em atendimento") potenciais += 1;
 
     const fx = (r.faixa_potencial || "").trim();
     if (fx && fx in porFaixa) porFaixa[fx] += 1; else semFaixa += 1;
@@ -2053,8 +2190,11 @@ app.get("/api/dashboard", async (c) => {
     // Serie mensal: usa data_lead (cai para criado_em se ausente).
     const mLead = mesDe(r.data_lead) || mesDe(r.criado_em);
     if (mLead) leadsPorMes[mLead] = (leadsPorMes[mLead] ?? 0) + 1;
+    // Credenciamento (barra verde) = ficha com Nº Cad Vivensis (id_vsm) atribuido,
+    // contada no mes de data_cred ("Cadastro feito em:"). O gate por id_vsm exclui
+    // cadastros em andamento que ganharam data mas ainda nao tem numero no VSM.
     const mCred = mesDe(r.data_cred);
-    if (mCred) credPorMes[mCred] = (credPorMes[mCred] ?? 0) + 1;
+    if (mCred && String(r.id_vsm ?? "").trim() !== "") credPorMes[mCred] = (credPorMes[mCred] ?? 0) + 1;
 
     // Tempos de funil (ignora datas ausentes/invertidas).
     const d1 = diasEntre(r.data_lead, r.data_primeiro_contato);
@@ -2122,6 +2262,9 @@ app.get("/api/dashboard", async (c) => {
     serie_mensal: serieMensal, tempos_funil: temposFunil,
     por_faixa: porFaixa, sem_faixa: semFaixa, ja_venderam: jaVenderam,
     pend_treinar: pendTreinar, pend_contrato: pendContrato, sem_pendencia: semPendencia,
+    // Blocos do Dashboard (origem e status VSM de aprovacao dos de formulario).
+    origem_vsm: origemVsm, origem_formulario: origemForm, origem_outros: origemOutros,
+    vsm_aprovado: vsmAprovado, vsm_reprovado: vsmReprovado, vsm_pendente: vsmPendente,
     cobertura_vsm: coberturaVsm, universo_vsm_total: universoVsmTotal,
     mapeadas_vsm_total: mapeadasVsmTotal,
   });
@@ -3175,6 +3318,10 @@ const FORMS_ALIASES: Record<string, string> = {
   "logradouro": "endereco", // base do endereco; numero/complemento sao anexados
   "nome do proprietario": "resp_nome",
   "nº cad vivensis": "id_vsm",
+  // Data em que o cadastro no VSM foi concluido = data do credenciamento. Alimenta
+  // a barra verde da "Evolucao mensal" (contada por mes quando ha id_vsm). Chega
+  // como serial do Excel; dataParaIso normaliza e descarta texto nao-data.
+  "cadastro feito em:": "data_cred",
 };
 
 function linhaParaEmpresa(d: Row): Row {
@@ -3539,6 +3686,14 @@ async function importarRegistros(db: D1Database, registros: Row[]): Promise<Resu
           // Campo CADASTRAL: a planilha manda. Valor novo nao-vazio sobrescreve;
           // valor vazio nunca apaga; valor igual ao atual nao gera escrita.
           if (CAMPOS_CADASTRAIS_PLANILHA.has(k)) {
+            if (estaVazio(e[k]) || (atual && String(atual[k] ?? "") === String(e[k] ?? ""))) delete e[k];
+            continue;
+          }
+          // Data do credenciamento ("Cadastro feito em:"): AUTORITATIVA da planilha
+          // para que correcoes de data refaçam o mes do credenciamento na barra verde.
+          // Uma data nova e valida sobrescreve; vazio/texto-nao-data nunca apaga (e[k]
+          // ja chega "" nesses casos, por dataParaIso); valor igual nao reescreve.
+          if (k === "data_cred") {
             if (estaVazio(e[k]) || (atual && String(atual[k] ?? "") === String(e[k] ?? ""))) delete e[k];
             continue;
           }
@@ -4036,10 +4191,11 @@ app.post("/api/sync/ingest", async (c) => {
       detalhe: (r.erros || []).slice(0, 20).join(" | "),
     };
     await gravarSyncRun(db, run);
-    // Aba ROTA: apos cada import bem-sucedido, reconcilia o log de credenciamentos
-    // (registra os id_vsm que apareceram/mudaram neste sync — "novos do dia"). E
-    // aditivo e nao toca no fluxo de credenciamento; falha aqui nao derruba o sync.
-    try { await sincronizarLogRota(db); } catch (_e) { /* best-effort */ }
+    // Aba ROTA: so o arquivo-mestre alimenta a ROTA. Le os formularios recebidos
+    // (coluna A/AC) e atualiza o painel da operacao de campo. Aditivo e idempotente
+    // (INSERT OR IGNORE por form_key); nao toca `empresas`; falha aqui nao derruba
+    // o sync.
+    if (!ehVivensis) { try { await ingestRotaDaPlanilha(db, buf!); } catch (_e) { /* best-effort */ } }
     await registrarAuditoria(c, { acao: "sync_import", origem: "sistema", depois: run.mensagem });
     return c.json({ ...run, erros: r.erros });
   } catch (ex: any) {
@@ -4094,65 +4250,195 @@ app.get("/api/sync/runs", async (c) => {
 });
 
 // ==========================================================================
-// ABA ROTA — painel de produtividade da operacao de campo (credenciamentos).
-// Camada de MONITORAMENTO sobre os dados existentes: um credenciamento valido =
-// ficha com id_vsm atribuido; o dia = data_cred (planilha) ou detectado_em (sync).
-// Nao cria cadastro paralelo, nao duplica (dedup por id_vsm) e nao altera o fluxo.
+// ABA ROTA — painel da operacao de campo. FONTE = a planilha-mestre, lida no
+// sync: um credenciamento de campo = um FORMULARIO RECEBIDO (coluna A "Carimbo
+// de data/hora" = o DIA; coluna AC "Cidade(s) de cobertura" = a cidade). A
+// cidade cruza com a rota de cada consultor (percurso -> aproximacao geografica);
+// o que nao casa vira pendencia de conferencia. Camada de MONITORAMENTO: nao
+// cria/altera `empresas` nem o fluxo de credenciamento. Dedup por form_key
+// (carimbo+cnpj). Ver migration 0029 e ingestRotaDaPlanilha.
 // ==========================================================================
 
-// Garante a tabela do log (idempotente; espelha a migration 0025).
+// Garante a tabela do log (idempotente; espelha a migration 0029).
 async function ensureRotaLog(db: D1Database): Promise<void> {
   await db.prepare(
     `CREATE TABLE IF NOT EXISTS rota_credenciamentos (
        id INTEGER PRIMARY KEY AUTOINCREMENT,
-       id_vsm TEXT UNIQUE, empresa_id INTEGER, responsavel TEXT,
-       uf TEXT, cidade TEXT, microrregiao TEXT, nome TEXT,
-       data_cred TEXT, detectado_em TEXT, criado_em TEXT)`
+       form_key TEXT UNIQUE, carimbo TEXT, dia TEXT, cidade TEXT, uf TEXT,
+       nome TEXT, cnpj TEXT, id_vsm TEXT, consultor TEXT, origem_atribuicao TEXT,
+       pendente INTEGER DEFAULT 0, detectado_em TEXT, criado_em TEXT)`
   ).run();
-  await db.prepare("CREATE INDEX IF NOT EXISTS idx_rotacred_det ON rota_credenciamentos(detectado_em)").run();
-  await db.prepare("CREATE INDEX IF NOT EXISTS idx_rotacred_emp ON rota_credenciamentos(empresa_id)").run();
+  await db.prepare("CREATE INDEX IF NOT EXISTS idx_rotacred_dia ON rota_credenciamentos(dia)").run();
+  await db.prepare("CREATE INDEX IF NOT EXISTS idx_rotacred_consultor ON rota_credenciamentos(consultor)").run();
+  await db.prepare("CREATE INDEX IF NOT EXISTS idx_rotacred_pendente ON rota_credenciamentos(pendente)").run();
 }
 
-// Reconcilia o log: todo parceiro com id_vsm que ainda nao esta logado entra UMA
-// vez (dedup por id_vsm normalizado). No PRIMEIRO povoamento (log vazio = backfill)
-// usa a data de criacao da ficha quando nao ha data_cred, para NAO empilhar todo o
-// historico no dia do deploy; nas execucoes seguintes, um id_vsm novo sem data_cred
-// recebe "hoje" (dia em que o sync/painel o viu pela 1a vez). Idempotente e barato.
-async function sincronizarLogRota(db: D1Database): Promise<number> {
+// --- Atribuicao de consultor por cidade (rota -> aproximacao geografica) -----
+
+// Limpa a cidade crua da coluna AC: pega o 1o segmento (antes de virgula/barra/
+// quebra de linha) e remove um sufixo de UF (" - PA", "-PA", " PA"...). Ex.:
+// "BREVES-PA" -> "Breves"; "MIRANORTE, BARROLANDIA..." -> "Miranorte".
+function limparCidadeRota(cidade: any): string {
+  let s = String(cidade ?? "").split(/[,/;\n|]+/)[0].trim();
+  s = s.replace(/[\s\-/]+(pa|to|ma|go)\.?\s*$/i, "").trim();
+  return s;
+}
+
+// Distancia de edicao (Levenshtein) — usada no match fuzzy (typo na cidade).
+function distEdicao(a: string, b: string): number {
+  const m = a.length, n = b.length;
+  if (!m) return n; if (!n) return m;
+  let prev = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    const cur: number[] = [i];
+    for (let j = 1; j <= n; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    prev = cur;
+  }
+  return prev[n];
+}
+
+// Indice (lazy) das cidades de rota por UF, com centroide, para a aproximacao
+// geografica. geo.centroideMunicipio(UF, cidade) so resolve quando a cidade
+// existe NAQUELA UF -> os candidatos ficam naturalmente restritos a mesma UF (as
+// coordenadas sao por-estado, so comparaveis dentro da UF; sem colisao entre as
+// 4 UFs da operacao, verificado).
+let _rotaGeoPorUf: Record<string, { consultor: string; cx: number; cy: number }[]> | null = null;
+function rotaGeoPorUf(uf: string): { consultor: string; cx: number; cy: number }[] {
+  if (!_rotaGeoPorUf) {
+    const m: Record<string, { consultor: string; cx: number; cy: number }[]> = {};
+    for (const { consultor, cidade } of L.listaPercursoCidades()) {
+      for (const U of L.UFS) {
+        const c = geo.centroideMunicipio(U, cidade);
+        if (c) (m[U] = m[U] || []).push({ consultor, cx: c.cx, cy: c.cy });
+      }
+    }
+    _rotaGeoPorUf = m;
+  }
+  return _rotaGeoPorUf[(uf || "").trim().toUpperCase()] || [];
+}
+
+// Cache do nome normalizado de cada cidade de rota (para o match fuzzy).
+let _rotaCidadesNorm: { consultor: string; k: string }[] | null = null;
+function rotaCidadesNorm(): { consultor: string; k: string }[] {
+  if (!_rotaCidadesNorm) {
+    _rotaCidadesNorm = L.listaPercursoCidades().map(({ consultor, cidade }) => ({
+      consultor, k: L.norm(cidade).replace(/[^a-z0-9]/g, ""),
+    }));
+  }
+  return _rotaCidadesNorm;
+}
+
+type AtribRota = { consultor: string | null; origem: "percurso" | "geo" | null };
+
+// Atribui um credenciamento (cidade crua da coluna AC + UF da coluna AY) a um
+// consultor: (1) rota exata por token (cada cidade da lista separada por virgula),
+// (2) rota fuzzy (typo, distancia <= 1), (3) aproximacao geografica (cidade de
+// rota mais proxima na MESMA UF). Nada casou => pendencia (conferencia manual).
+function atribuirConsultorRota(cidade: any, uf: any): AtribRota {
+  // 1) rota exata — cada "cidade" solta da lista conta (ex. "Breves, Melgaco...")
+  for (const tok of String(cidade ?? "").split(/[,/;\n|]+/)) {
+    const c = L.consultorPorPercurso(limparCidadeRota(tok));
+    if (c) return { consultor: c, origem: "percurso" };
+  }
+  const limpa = limparCidadeRota(cidade);
+  const kl = L.norm(limpa).replace(/[^a-z0-9]/g, "");
+  // 2) rota fuzzy — pega typos na 1a cidade (ex. "Santerem" -> "Santarem")
+  if (kl.length >= 4) {
+    for (const { consultor, k } of rotaCidadesNorm()) {
+      if (Math.abs(k.length - kl.length) <= 1 && distEdicao(kl, k) <= 1) {
+        return { consultor, origem: "percurso" };
+      }
+    }
+  }
+  // 3) aproximacao geografica — cidade de rota mais proxima na mesma UF
+  const alvo = geo.centroideMunicipio(String(uf ?? ""), limpa);
+  if (alvo) {
+    let best = "", bestD = Infinity;
+    for (const cand of rotaGeoPorUf(String(uf ?? ""))) {
+      const d = (cand.cx - alvo.cx) ** 2 + (cand.cy - alvo.cy) ** 2;
+      if (d < bestD) { bestD = d; best = cand.consultor; }
+    }
+    if (best) return { consultor: best, origem: "geo" };
+  }
+  return { consultor: null, origem: null };
+}
+
+// --- Ingestao dos formularios da planilha-mestre para a aba ROTA -------------
+
+// Pega o valor de uma coluna da planilha pelo NOME do cabecalho (tolerante a
+// acento/caixa/espaco; casa por prefixo). Os `nomes` sao tentados EM ORDEM
+// (1o que casar vence) — importa p/ distinguir "Nome Fantasia" de "Razao Social".
+function valorPorCabecalho(row: Row, ...nomes: string[]): any {
+  for (const n of nomes) {
+    const a = L.norm(n);
+    for (const [k, v] of Object.entries(row)) {
+      const kn = L.norm(k);
+      if (kn === a || kn.startsWith(a)) return v;
+    }
+  }
+  return "";
+}
+
+// Le a planilha-mestre (so colunas da ROTA) e grava os formularios recebidos em
+// rota_credenciamentos. Idempotente: INSERT OR IGNORE por form_key => reenviar a
+// planilha nao duplica e PRESERVA ajustes manuais. Linhas ainda pendentes (nunca
+// atribuidas a mao) tem a atribuicao re-tentada a cada sync (caso a cidade/UF
+// melhore). NAO toca em `empresas`.
+async function ingestRotaDaPlanilha(db: D1Database, buf: ArrayBuffer): Promise<number> {
   await ensureRotaLog(db);
-  const cnt = await db.prepare("SELECT COUNT(*) AS n FROM rota_credenciamentos").first<Row>();
-  const backfill = !cnt || Number(cnt.n) === 0;
-  const logados = await db.prepare("SELECT id_vsm FROM rota_credenciamentos").all<Row>();
-  const vistos = new Set<string>();
-  for (const r of logados.results ?? []) { const v = normIdVsm(r.id_vsm); if (v) vistos.add(v); }
-  const { results } = await db.prepare(
-    "SELECT id, id_vsm, responsavel, uf, cidade, microrregiao, nome_fantasia, razao_social, data_cred, criado_em, data_cadastro FROM empresas WHERE TRIM(COALESCE(id_vsm,'')) <> ''"
+  const rows = parseArquivoRegistros(buf, "mestre.xlsx");
+  const existentes = await db.prepare(
+    "SELECT form_key, pendente, origem_atribuicao FROM rota_credenciamentos"
   ).all<Row>();
-  const hojeS = hoje();
-  const novas = new Set<string>();
-  const stmts: D1PreparedStatement[] = [];
-  for (const e of results ?? []) {
-    const v = normIdVsm(e.id_vsm);
-    if (!v || vistos.has(v) || novas.has(v)) continue;
-    novas.add(v);
-    const dc = String(e.data_cred ?? "").trim().slice(0, 10);
-    const dia = dc || (backfill ? String(e.criado_em ?? e.data_cadastro ?? "").slice(0, 10) : hojeS);
-    const nome = String(e.nome_fantasia ?? "").trim() || String(e.razao_social ?? "").trim() || "(sem nome)";
-    stmts.push(db.prepare(
-      `INSERT OR IGNORE INTO rota_credenciamentos
-         (id_vsm, empresa_id, responsavel, uf, cidade, microrregiao, nome, data_cred, detectado_em, criado_em)
-       VALUES (?,?,?,?,?,?,?,?,?,?)`
-    ).bind(
-      v, Number(e.id), (e.responsavel ?? null) as any,
-      (String(e.uf ?? "").toUpperCase() || null) as any, (e.cidade ?? null) as any,
-      (e.microrregiao ?? null) as any, nome, (dc || null) as any, (dia || null) as any, agora()
-    ));
+  const jaTem = new Map<string, Row>();
+  for (const r of existentes.results ?? []) jaTem.set(String(r.form_key), r);
+
+  const nowDia = hoje(), nowTs = agora();
+  const inserts: D1PreparedStatement[] = [];
+  const updates: D1PreparedStatement[] = [];
+  const vistos = new Set<string>();
+  for (const row of rows) {
+    const carimboRaw = valorPorCabecalho(row, "Carimbo de data/hora");
+    const carimbo = String(carimboRaw ?? "").trim();
+    if (!carimbo) continue;
+    const dia = dataParaIso(carimboRaw);
+    if (!dia) continue;
+    const cidade = String(valorPorCabecalho(row, "Cidade(s) de cobertura") ?? "").trim();
+    const uf = String(valorPorCabecalho(row, "UF") ?? "").trim().toUpperCase();
+    const nome = String(valorPorCabecalho(row, "Nome Fantasia") ?? "").trim()
+      || String(valorPorCabecalho(row, "Razão Social") ?? "").trim() || "(sem nome)";
+    const cnpj = String(valorPorCabecalho(row, "CNPJ") ?? "").trim();
+    const idVsm = String(valorPorCabecalho(row, "Nº Cad Vivensis") ?? "").trim();
+    const chaveId = soDigitos(cnpj) || L.norm(nome).replace(/[^a-z0-9]/g, "");
+    const formKey = L.norm(carimbo).replace(/\s+/g, " ").trim() + "|" + chaveId;
+    if (vistos.has(formKey)) continue;
+    vistos.add(formKey);
+    const atrib = atribuirConsultorRota(cidade, uf);
+    const prev = jaTem.get(formKey);
+    if (!prev) {
+      inserts.push(db.prepare(
+        `INSERT OR IGNORE INTO rota_credenciamentos
+           (form_key, carimbo, dia, cidade, uf, nome, cnpj, id_vsm, consultor, origem_atribuicao, pendente, detectado_em, criado_em)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`
+      ).bind(
+        formKey, carimbo, dia, cidade, (uf || null) as any, nome,
+        (cnpj || null) as any, (idVsm || null) as any,
+        atrib.consultor as any, atrib.origem as any, atrib.consultor ? 0 : 1, nowDia, nowTs
+      ));
+    } else if (Number(prev.pendente) === 1 && String(prev.origem_atribuicao ?? "") !== "manual" && atrib.consultor) {
+      updates.push(db.prepare(
+        "UPDATE rota_credenciamentos SET consultor=?, origem_atribuicao=?, pendente=0, cidade=?, uf=? WHERE form_key=?"
+      ).bind(atrib.consultor, atrib.origem, cidade, (uf || null) as any, formKey));
+    }
   }
-  for (let i = 0; i < stmts.length; i += 50) {
-    try { await db.batch(stmts.slice(i, i + 50)); }
-    catch { for (const s of stmts.slice(i, i + 50)) { try { await s.run(); } catch { /* ignora duplicata */ } } }
+  const todas = inserts.concat(updates);
+  for (let i = 0; i < todas.length; i += 50) {
+    try { await db.batch(todas.slice(i, i + 50)); }
+    catch { for (const s of todas.slice(i, i + 50)) { try { await s.run(); } catch { /* ignora */ } } }
   }
-  return stmts.length;
+  return inserts.length;
 }
 
 // Config da operacao (periodo) — guardada em meta.rota_config = {inicio, dias}.
@@ -4189,10 +4475,11 @@ function diasUteisOperacao(inicio: string, n: number): string[] {
 }
 
 // GET /api/rota — tudo pronto para o painel: config, agregados gerais, por
-// consultor e por dia. Reconcilia o log antes (reflete credenciamentos novos).
+// consultor, por dia e a fila de pendencias. Le a tabela ja povoada pelo sync
+// (ingestRotaDaPlanilha); nao reprocessa a planilha aqui.
 app.get("/api/rota", async (c) => {
   const db = c.env.DB;
-  try { await sincronizarLogRota(db); } catch (_e) { /* best-effort: nao quebra o painel */ }
+  await ensureRotaLog(db);
 
   const cfg = await getRotaConfig(db);
   const META_IND_DIA = L.META_DIA_CONSULTOR;                 // 5
@@ -4204,8 +4491,6 @@ app.get("/api/rota", async (c) => {
   const dias = diasUteisOperacao(cfg.inicio, cfg.dias);
   const fim = dias[dias.length - 1] || cfg.inicio;
   const diaSet = new Set(dias);
-  const idxDoDia = new Map<string, number>();
-  dias.forEach((d, i) => idxDoDia.set(d, i));
   const hojeS = hoje();
 
   // Posicao na operacao (so dias uteis). diasDecorridos = uteis com data <= hoje
@@ -4216,17 +4501,10 @@ app.get("/api/rota", async (c) => {
   const diaAtual = hojeS < cfg.inicio ? 0 : Math.min(cfg.dias, Math.max(diasDecorridos, 0));
   const divisorMedia = Math.max(1, diasDecorridos);
 
-  // Log + ficha atual (responsavel/uf/cidade/nome vem do estado ATUAL da ficha
-  // quando ha empresa_id; senao do que foi gravado na deteccao). Dia = data_cred
-  // (planilha) senao detectado_em.
+  // Formularios recebidos (coluna A = dia; coluna AC/AY = cidade/uf). Ja vem com
+  // o consultor atribuido e o flag `pendente` do ingest. Credito = formulario.
   const { results: logRows } = await db.prepare(
-    `SELECT r.id_vsm, r.empresa_id, r.detectado_em,
-            COALESCE(NULLIF(TRIM(e.data_cred),''), r.data_cred) AS data_cred,
-            COALESCE(e.responsavel, r.responsavel) AS responsavel,
-            COALESCE(e.uf, r.uf) AS uf, COALESCE(e.cidade, r.cidade) AS cidade,
-            COALESCE(NULLIF(TRIM(e.nome_fantasia),''), NULLIF(TRIM(e.razao_social),''), r.nome) AS nome
-       FROM rota_credenciamentos r
-       LEFT JOIN empresas e ON e.id = r.empresa_id`
+    "SELECT id, dia, cidade, uf, nome, cnpj, consultor, origem_atribuicao, pendente FROM rota_credenciamentos"
   ).all<Row>();
 
   // Estruturas por consultor e por dia (apenas a EQUIPE da operacao, na janela).
@@ -4234,28 +4512,30 @@ app.get("/api/rota", async (c) => {
   for (const nome of equipe) porConsultor.set(nome, { realizados: 0, porDia: {} });
   const porDia: Record<string, number> = {};
   for (const d of dias) porDia[d] = 0;
-  let realizados = 0, foraEquipe = 0, semData = 0;
+  let realizados = 0, foraEquipe = 0, foraJanela = 0;
+  const pendentes: { id: number; dia: string; cidade: string; uf: string; nome: string; cnpj: string }[] = [];
 
   for (const r of logRows ?? []) {
-    // Credito pelo PERCURSO: a cidade do credenciamento manda (quem foi a campo
-    // naquela cidade), sobrepondo-se a carteira. Cidade fora de qualquer percurso
-    // cai no fallback da carteira (empresas.responsavel).
-    const carteira = String(r.responsavel ?? "").trim();
-    const resp = L.consultorPorPercurso(r.cidade) || carteira;
-    if (!equipe.includes(resp)) { // credenciamento de quem nao e da operacao
-      const diaC = String(r.data_cred ?? "").trim().slice(0, 10) || String(r.detectado_em ?? "").trim().slice(0, 10);
-      if (diaSet.has(diaC)) foraEquipe += 1;
+    const dia = String(r.dia ?? "").slice(0, 10);
+    const naJanela = diaSet.has(dia);
+    // Pendente de conferencia: entra na fila (so os da janela), nunca no credito.
+    if (Number(r.pendente) === 1) {
+      if (naJanela) pendentes.push({
+        id: Number(r.id), dia, cidade: String(r.cidade ?? ""), uf: String(r.uf ?? ""),
+        nome: String(r.nome ?? ""), cnpj: String(r.cnpj ?? ""),
+      });
       continue;
     }
-    const dia = String(r.data_cred ?? "").trim().slice(0, 10) || String(r.detectado_em ?? "").trim().slice(0, 10);
-    if (!dia) { semData += 1; continue; }
-    if (!diaSet.has(dia)) continue; // fora da janela da operacao
+    const resp = String(r.consultor ?? "").trim();
+    if (!equipe.includes(resp)) { if (naJanela) foraEquipe += 1; continue; }
+    if (!naJanela) { foraJanela += 1; continue; } // fora da janela da operacao
     realizados += 1;
     porDia[dia] += 1;
     const pc = porConsultor.get(resp)!;
     pc.realizados += 1;
     pc.porDia[dia] = (pc.porDia[dia] || 0) + 1;
   }
+  pendentes.sort((a, b) => (a.dia < b.dia ? 1 : a.dia > b.dia ? -1 : 0));
 
   // Percurso planejado por consultor (1a e 2a semana) + semana corrente da
   // operacao. Semana 1 = ate os 6 primeiros dias uteis (seg-sab); semana 2 = o
@@ -4305,7 +4585,8 @@ app.get("/api/rota", async (c) => {
     dia_atual: diaAtual, dias_decorridos: diasDecorridos,
     dias_concluidos: concluidos, dias_restantes: restantes,
     iniciada: hojeS >= cfg.inicio, encerrada: hojeS > fim,
-    fora_equipe: foraEquipe, sem_data: semData,
+    fora_equipe: foraEquipe, fora_janela: foraJanela,
+    pendentes, pendentes_total: pendentes.length,
     semana_atual: semanaAtual, percursos,
     consultores, dias_linha: linhaDias,
   });
@@ -4330,6 +4611,33 @@ app.put("/api/rota/config", async (c) => {
   await metaSet(c.env.DB, "rota_config", JSON.stringify({ inicio, dias }));
   await registrarAuditoria(c, { acao: "rota_config", campo: "periodo", depois: `${inicio} · ${dias} dias úteis` });
   return c.json({ inicio, dias, meta_total: dias * L.META_DIA_CONSULTOR * L.EQUIPE_ROTA.length });
+});
+
+// POST /api/rota/pendencia/:id/atribuir — atribui manualmente um credenciamento
+// que caiu na fila de conferencia (cidade fora da rota/geo) a um consultor. O
+// ajuste manual e PRESERVADO nos proximos syncs (origem='manual' nao e re-tentada).
+// So gestao (admin ou acesso gerencial), igual a config do periodo.
+app.post("/api/rota/pendencia/:id/atribuir", async (c) => {
+  if (!(await temPermGerencial(c))) {
+    return c.json({ erro: "Apenas a gestão (acesso gerencial) pode atribuir pendências." }, 403);
+  }
+  const id = intDe(c.req.param("id"));
+  const b = await jsonBody(c);
+  const consultor = String(b.consultor ?? "").trim();
+  if (!L.EQUIPE_ROTA.includes(consultor)) return c.json({ erro: "Consultor inválido." }, 400);
+  await ensureRotaLog(c.env.DB);
+  const row = await c.env.DB.prepare(
+    "SELECT id, cidade, nome, dia FROM rota_credenciamentos WHERE id=?"
+  ).bind(id).first<Row>();
+  if (!row) return c.json({ erro: "Credenciamento não encontrado." }, 404);
+  await c.env.DB.prepare(
+    "UPDATE rota_credenciamentos SET consultor=?, origem_atribuicao='manual', pendente=0 WHERE id=?"
+  ).bind(consultor, id).run();
+  await registrarAuditoria(c, {
+    acao: "rota_pendencia", campo: "consultor",
+    depois: `${row.cidade || row.nome || id} (${row.dia || ""}) → ${consultor}`,
+  });
+  return c.json({ ok: true, id, consultor });
 });
 
 // --------------------------------------------------------------------------

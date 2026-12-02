@@ -53,15 +53,6 @@ h3,h4{margin:0}
 .lnk{background:none;border:0;color:var(--accent);font-weight:600;font-size:12.5px;cursor:pointer;padding:0}
 .lnk.danger{color:var(--vermelho)}
 
-/* ---------- KPI bar ---------- */
-.kpibar{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;padding:16px 20px 2px}
-.kpibar[hidden]{display:none}  /* atributo hidden vence o display:grid (ocultação por aba) */
-@media(max-width:1100px){.kpibar{grid-template-columns:repeat(3,1fr)}}
-.kpi{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:12px 14px;box-shadow:var(--shadow)}
-.kpi .v{font-family:var(--fnum);font-size:25px;font-weight:700;font-variant-numeric:tabular-nums}
-.kpi .l{font-size:11.5px;color:var(--muted);margin-top:2px;display:flex;align-items:center;gap:6px}
-.kpi .l .dot{width:9px;height:9px;border-radius:50%;flex:none}
-
 /* ---------- Layout mapa ---------- */
 main{padding:14px 20px 28px}
 /* Topo: filtros (esq.) + mapa (centro) + painel de indicadores (dir.).
@@ -231,6 +222,35 @@ circle.mk:hover,circle.mk.hot{stroke:var(--brand);stroke-width:2.4}
 .stat .v{font-family:var(--fnum);font-size:22px;font-weight:700}
 .stat .l{font-size:11.5px;color:var(--muted);margin-top:2px}
 .stat .stat-sub{font-size:10.5px;color:var(--muted);margin-top:4px;padding-top:4px;border-top:1px dashed var(--line);line-height:1.3}
+/* Cards clicáveis do Resumo geral (Dashboard): abrem a lista dos registros. */
+.stat.clic{cursor:pointer;transition:background .12s,border-color .12s,box-shadow .12s}
+.stat.clic:hover{background:var(--accent-weak);border-color:var(--accent)}
+.stat.clic:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+/* Drill-down (lista dentro do modal) — rola sozinho e nunca estoura o modal. */
+.drill-wrap{max-height:62vh;overflow:auto;margin:-2px}
+.drill-wrap .tbl-emp.drill{width:100%}
+.drill-wrap .tbl-emp.drill tbody tr{cursor:pointer}
+@media(max-width:700px){.statgrid[style]{grid-template-columns:repeat(2,1fr)!important}}
+
+/* ---- Filtros interativos do Dashboard (aba Painel) ---- */
+.pf-card{position:sticky;top:8px;z-index:5}
+.pf-bar{display:flex;flex-wrap:wrap;gap:14px 22px}
+.pf-grupo{display:flex;flex-direction:column;gap:6px;min-width:0}
+.pf-lbl{font-size:10.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.pf-chips{display:flex;flex-wrap:wrap;gap:6px}
+.pf-chip{border:1px solid var(--line);background:var(--soft);color:var(--fg);
+  border-radius:999px;padding:5px 11px;font-size:12px;font-weight:600;line-height:1;transition:.12s}
+.pf-chip:hover{border-color:var(--accent);color:var(--accent)}
+.pf-chip.on{border-color:var(--pc,var(--accent));color:#fff;
+  background:var(--pc,var(--accent));box-shadow:inset 0 0 0 1px var(--pc,var(--accent))}
+.pf-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.pf-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
+  margin-top:12px;padding-top:10px;border-top:1px solid var(--line)}
+.pf-info{font-size:12px;color:var(--muted)}
+.pf-clear{border:1px solid var(--line);background:var(--panel);color:var(--accent);
+  font-weight:700;font-size:12.5px;border-radius:7px;padding:6px 12px;transition:.12s}
+.pf-clear:hover:not([disabled]){background:var(--accent-weak);border-color:var(--accent)}
+.pf-clear[disabled]{color:var(--muted);cursor:default;opacity:.6}
 .chart{display:flex;flex-direction:column;gap:8px}
 .chart .row{display:grid;grid-template-columns:160px 1fr 44px;align-items:center;gap:10px;font-size:13px}
 .chart .lbl{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -261,6 +281,31 @@ circle.mk:hover,circle.mk.hot{stroke:var(--brand);stroke-width:2.4}
 .vleg{display:flex;gap:18px;justify-content:center;margin-top:12px;font-size:12px;color:var(--muted)}
 .vleg span{display:inline-flex;align-items:center;gap:6px}
 .vleg i{width:11px;height:11px;border-radius:3px;display:inline-block}
+/* Nota explicativa dos gráficos (leads x credenciamentos) */
+.chart-nota{margin-top:14px;padding-top:12px;border-top:1px solid var(--line);font-size:12.5px;color:var(--fg);line-height:1.5}
+.chart-nota p{margin:0 0 7px;display:flex;align-items:baseline;gap:8px}
+.chart-nota p:last-child{margin-bottom:0}
+.chart-nota i{flex:0 0 auto;width:10px;height:10px;border-radius:3px;display:inline-block;transform:translateY(1px)}
+.chart-nota .obs{color:var(--muted);font-size:12px;font-style:italic}
+/* Bloco de conversão */
+.conv-geral{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;padding:4px 2px 14px;border-bottom:1px solid var(--line);margin-bottom:14px}
+.conv-geral .v{font-family:var(--fnum);font-size:34px;font-weight:700;color:var(--verde);line-height:1}
+.conv-geral .l{font-size:12.5px;color:var(--muted)}
+.conv-sub{font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--muted);margin:16px 0 10px}
+.conv-sub:first-child{margin-top:0}
+.vleg i.area{opacity:.3}
+/* Gráficos SVG (combi acumulado + linha de ritmo) */
+.svgchart{width:100%;height:auto;display:block;overflow:visible;margin-top:4px}
+.svg-val{font-family:var(--fnum);font-size:11px;text-anchor:middle}
+.svg-val.cred{fill:var(--verde);font-weight:700}
+.svg-val.lead{fill:var(--azul);opacity:.7;font-size:10px}
+.svg-val.conv{fill:var(--fg);font-weight:700}
+.svg-xlbl{font-size:11px;fill:var(--muted);text-anchor:middle}
+.svg-ref{stroke:var(--muted);stroke-width:1;stroke-dasharray:4 4;opacity:.55}
+.svg-reflbl{font-size:10px;fill:var(--muted);text-anchor:start;font-weight:600}
+.svg-dot.cred{fill:var(--verde)}
+.svg-mark{fill:var(--panel);stroke:var(--verde);stroke-width:2}
+.svg-mark.over{fill:var(--verde)}
 
 /* ---------- Overlay + Drawer ---------- */
 .overlay{position:fixed;inset:0;background:rgba(10,37,64,.45);opacity:0;visibility:hidden;transition:opacity .2s;z-index:50}
@@ -701,7 +746,6 @@ html,body{overflow-x:clip}
 /* ---------- Tablets (≤1024px): respiro e densidade ---------- */
 @media(max-width:1024px){
   main{padding:12px 14px 24px}
-  .kpibar{padding:12px 14px 2px}
   .topbar{gap:12px;padding:10px 14px}
   .brand .tt b{font-size:14px}
 }
@@ -733,10 +777,6 @@ html,body{overflow-x:clip}
   .userchip .uname{max-width:none;flex:1;text-align:left}
   .usermenu-pop{position:static;width:100%;min-width:0;margin-top:6px;box-shadow:none}
   .usermenu-pop button,.usermenu-pop a{min-height:44px}
-
-  /* KPIs em 2 colunas. */
-  .kpibar{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
-  .kpi .v{font-size:22px}
 
   /* Cabeçalhos de cartão com menos padding. */
   .card .hd{padding:11px 12px}
@@ -772,7 +812,6 @@ html,body{overflow-x:clip}
 /* ---------- Celulares convencionais (≤480px) ---------- */
 @media(max-width:480px){
   main{padding:10px 10px 22px}
-  .kpibar{padding:10px 10px 2px}
 
   /* Follow-up: campo de busca ocupa a linha toda. */
   .fu-busca-wrap{width:100%;margin-right:0}
@@ -805,9 +844,6 @@ html,body{overflow-x:clip}
 
 /* ---------- Celulares pequenos (≤360px) ---------- */
 @media(max-width:360px){
-  .kpibar{grid-template-columns:1fr 1fr;gap:8px}
-  .kpi{padding:10px 11px}
-  .kpi .v{font-size:20px}
   .brand .logo{width:34px;height:34px;font-size:16px}
   .viewtabs button{padding:11px 12px}
 }
@@ -998,5 +1034,18 @@ html,body{overflow-x:clip}
 .rota-cfg .fld span{display:block;font-size:12.5px;color:var(--muted);margin-bottom:5px}
 .rota-cfg select,.rota-cfg input[type=date]{width:100%;height:40px;padding:0 11px;border-radius:9px;border:1px solid var(--line);background:var(--soft);color:var(--fg)}
 .rota-cfg-hint{font-size:11.5px;color:var(--muted);margin:4px 0 14px;line-height:1.4}
+/* Fila de pendencias de conferencia (cidade fora da rota/geo) */
+.rota-pend{border-left:3px solid var(--amarelo)}
+.rota-pend-badge{display:inline-block;min-width:20px;text-align:center;font-size:12px;font-weight:800;color:#9a6f00;background:rgba(232,184,0,.18);border-radius:20px;padding:1px 8px;margin-left:4px}
+.rota-pend-list{display:flex;flex-direction:column;gap:7px}
+.rota-pend-row{display:grid;grid-template-columns:96px 1fr 1.2fr auto;align-items:center;gap:12px;border:1px solid var(--line);border-radius:9px;padding:8px 12px;background:var(--panel)}
+.rota-pend-row .rpc-dia{font-weight:700;font-size:12.5px;color:var(--muted)}
+.rota-pend-row .rpc-cid{font-weight:600}
+.rota-pend-row .rpc-nome{font-size:12.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rota-pend-row .rpc-acts{display:flex;align-items:center;gap:8px;justify-content:flex-end}
+.rota-pend-sel{height:34px;padding:0 9px;border-radius:8px;border:1px solid var(--line);background:var(--soft);color:var(--fg);font-size:13px}
+.rota-pend-wait{font-size:11.5px;color:var(--muted);font-style:italic}
+.btn.sm{height:34px;padding:0 12px;font-size:12.5px}
+@media(max-width:640px){.rota-pend-row{grid-template-columns:1fr;gap:6px}.rota-pend-row .rpc-acts{justify-content:flex-start}}
 .modal-acts{display:flex;justify-content:flex-end;gap:8px}
 .modal-acts .btn.ghost{background:var(--panel);color:var(--accent);border-color:var(--line)}
