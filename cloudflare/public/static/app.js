@@ -320,7 +320,7 @@ const App = (() => {
       { k: "faixa_potencial", l: "Potencial (vendas/mês)", type: "select", opts: "faixas_potencial", tip: "Classifica a empresa por volume estimado de vendas/mês. A ficha pode sugerir uma faixa automaticamente." },
       { k: "ja_vendeu", l: "Já fez venda?", type: "bool", tip: "Marque quando a empresa fechar a primeira venda de antena." },
       { k: "status", l: "Status comercial", type: "select", opts: "status", tip: "Etapa atual no funil (aguardando contato → em atendimento → … → pronto para venda). Define a cor no mapa e na lista." },
-      { k: "status_vivensis", l: "Status Vivensis", type: "select", opts: "status_vivensis", tip: "Situação da revenda no portal Vivensis/VSM (credenciamento junto ao distribuidor)." },
+      { k: "status_vivensis", l: "Status VSM", type: "select", opts: "status_vivensis", tip: "Situação de aprovação do parceiro no VSM: Aprovado / Reprovado / Impossibilitado de ser cadastrado / Pendente / Não cadastrado ainda. Materializado pela origem no sync (Formulário=coluna BF; VSM=Aprovado se na Capilaridade; Outros=Não cadastrado ainda)." },
       { k: "id_vsm", l: "ID VSM", type: "vsm", tip: "Identificador do parceiro no VSM/Vivensis. Depois de definido não pode mais ser alterado; fica em branco (e editável) enquanto a revenda ainda não tiver credenciamento." },
       { k: "canal", l: "Canal", type: "select", opts: "canais", tip: "Por onde a empresa opera ou realiza suas compras?" },
       { k: "responsavel", l: "Responsável interno", type: "select", opts: "responsaveis", tip: "Pessoa da equipe interna encarregada de acompanhar esta empresa." },
@@ -1601,8 +1601,8 @@ const App = (() => {
     return `<div class="card wide pf-card"><div class="bd">
       <div class="pf-bar">
         ${grupo("Origem", "origem", [{ v: "VSM", t: "VSM", c: hexCor("azul") }, { v: "Formulario", t: "Formulário", c: "var(--brand2)" }, { v: "Outros", t: "Outros", c: "var(--muted)" }])}
-        ${grupo("Status Vivensis", "pendencia", [{ v: "treinar", t: "Falta treinar", c: hexCor("azul") }, { v: "contrato", t: "Falta assinar contrato", c: hexCor("laranja") }, { v: "sem pendência", t: "Sem pendência", c: hexCor("verde") }])}
-        ${grupo("Status VSM", "status_vsm", [{ v: "aprovado", t: "Aprovado", c: hexCor("verde") }, { v: "reprovado", t: "Reprovado", c: hexCor("vermelho") }, { v: "pendente", t: "Pendente", c: hexCor("amarelo") }])}
+        ${grupo("Status Vivensis", "pendencia", [{ v: "treinar", t: "Falta treinar", c: hexCor("azul") }, { v: "contrato", t: "Falta assinar contrato", c: hexCor("laranja") }, { v: "sem pendência", t: "Sem pendência", c: hexCor("verde") }, { v: "Não cadastrado Vivensis", t: "Não cadastrado Vivensis", c: hexCor("cinza") }])}
+        ${grupo("Status VSM", "status_vsm", [{ v: "aprovado", t: "Aprovado", c: hexCor("verde") }, { v: "reprovado", t: "Reprovado", c: hexCor("vermelho") }, { v: "impossibilitado", t: "Impossibilitado", c: hexCor("laranja") }, { v: "pendente", t: "Pendente", c: hexCor("amarelo") }, { v: "nao cadastrado ainda", t: "Não cadastrado ainda", c: hexCor("cinza") }])}
         ${grupo("Status comercial", "status", B.status.map(s => ({ v: s, t: s, c: hexCor(corStatus(s)) })))}
         ${grupo("Consultor", "responsavel", consultores)}
       </div>
@@ -1643,11 +1643,14 @@ const App = (() => {
       cR(d.pend_treinar || 0, "Falta treinar", "pendencia", "treinar", hexCor("azul")),
       cR(d.pend_contrato || 0, "Falta assinar contrato", "pendencia", "contrato", hexCor("laranja")),
       cR(d.sem_pendencia || 0, "Sem pendência", "pendencia", "sem pendência", hexCor("verde")),
+      cR(d.pend_nao_cadastrado || 0, "Não cadastrado Vivensis", "pendencia", "Não cadastrado Vivensis", hexCor("cinza")),
     ].join("");
     const blocoVsm = [
       cR(d.vsm_aprovado || 0, "Aprovado", "status_vsm", "aprovado", hexCor("verde")),
       cR(d.vsm_reprovado || 0, "Reprovado", "status_vsm", "reprovado", hexCor("vermelho")),
+      cR(d.vsm_impossibilitado || 0, "Impossibilitado", "status_vsm", "impossibilitado", hexCor("laranja")),
       cR(d.vsm_pendente || 0, "Pendente", "status_vsm", "pendente", hexCor("amarelo")),
+      cR(d.vsm_nao_cadastrado || 0, "Não cadastrado ainda", "status_vsm", "nao cadastrado ainda", hexCor("cinza")),
     ].join("");
     const blocoComercial = B.status
       .map(s => cR(ps[s] || 0, s, "status", s, hexCor(corStatus(s))))
@@ -1663,11 +1666,11 @@ const App = (() => {
         <div class="card quad"><div class="hd"><h2>Origem dos leads${infoIco("De onde vêm os leads mapeados. VSM = portal Vivensis (origem VSM); Formulário = cadastro de credenciamento; Outros = prospecção, indicação e demais origens. Clique num card para ver os registros.", "Origem dos leads")}</h2></div><div class="bd">
           <div class="statgrid">${blocoOrigem}</div>
         </div></div>
-        <div class="card quad"><div class="hd"><h2>Status Vivensis${infoIco("Pendências operacionais dos parceiros no VSM (treino/contrato), lidas da planilha Capilaridade. 'Sem pendência' = etapas concluídas. Clique para ver os registros.", "Status Vivensis")}</h2></div><div class="bd">
-          <div class="statgrid" style="grid-template-columns:repeat(3,1fr)">${blocoVivensis}</div>
+        <div class="card quad"><div class="hd"><h2>Status Vivensis${infoIco("Pendência de treino/contrato do parceiro. Origem VSM: lida da Capilaridade; origem Formulário: do consolidado Oficial (coluna BM). 'Sem pendência' = etapas concluídas; 'Não cadastrado Vivensis' = leads de outras origens (nem VSM nem Formulário). Clique para ver os registros.", "Status Vivensis")}</h2></div><div class="bd">
+          <div class="statgrid" style="grid-template-columns:repeat(4,1fr)">${blocoVivensis}</div>
         </div></div>
-        <div class="card quad"><div class="hd"><h2>Status VSM — leads de formulário${infoIco("Situação de aprovação no VSM, considerando APENAS os leads de origem Formulário. Aprovado = aprovado/credenciado; Reprovado = reprovado; Pendente = ainda sem decisão. Clique para ver os registros.", "Status VSM")}</h2></div><div class="bd">
-          <div class="statgrid" style="grid-template-columns:repeat(3,1fr)">${blocoVsm}</div>
+        <div class="card quad"><div class="hd"><h2>Status VSM${infoIco("Situação de aprovação no VSM, por origem: Formulário = coluna BF do consolidado Oficial (Aprovado/Reprovado/Impossibilitado/Pendente/Não cadastrado ainda); VSM = Aprovado quando consta na Capilaridade; Outras origens = Não cadastrado ainda. Clique para ver os registros.", "Status VSM")}</h2></div><div class="bd">
+          <div class="statgrid" style="grid-template-columns:repeat(5,1fr)">${blocoVsm}</div>
         </div></div>
         <div class="card quad"><div class="hd"><h2>Status comercial${infoIco("Distribuição dos parceiros nas etapas de acompanhamento comercial (Follow-up). Clique num card para ver os registros.", "Status comercial")}</h2></div><div class="bd">
           <div class="statgrid" style="grid-template-columns:repeat(5,1fr)">${blocoComercial}</div>
@@ -3610,6 +3613,7 @@ const App = (() => {
       case "Falta assinar contrato": return hexCor("laranja");
       case "Falta treinar": return hexCor("azul");
       case "Falta treinar e assinar contrato": return hexCor("vermelho");
+      case "Não cadastrado Vivensis": return hexCor("cinza");
       default: return hashCor(s);
     }
   }
@@ -3617,7 +3621,10 @@ const App = (() => {
   // Bloco read-only com os dados do VSM (pendência + vendas + instalações).
   // Só aparece quando a empresa foi casada com a planilha de capilaridade.
   function capilaridadeVSM(e) {
-    const temPend = !!(e.pendencia_vsm && String(e.pendencia_vsm).trim());
+    // "Não cadastrado Vivensis" e sentinela de origem Outros (Status Vivensis), nao
+    // uma pendencia real da Capilaridade — nao faz o bloco de parceiro VSM aparecer.
+    const pv = String(e.pendencia_vsm || "").trim();
+    const temPend = !!pv && pv !== "Não cadastrado Vivensis";
     const v = Number(e.vendas_vsm) || 0;
     const i = Number(e.instalacoes_vsm) || 0;
     if (!temPend && !v && !i) return "";
@@ -3726,7 +3733,7 @@ const App = (() => {
           ${kv("Potencial", e.faixa_potencial)}${kv("Já fez venda?", e.ja_vendeu ? "Sim" : "Não")}
           ${kv("Capacidade/mês", e.capacidade_vendas_mes)}${kv("Filiais", e.qtd_filiais)}${kv("Origem", e.origem_contato)}
           ${kv("Canal", e.canal)}${kv("Responsável interno", e.responsavel)}${kv("Prioridade", e.prioridade)}
-          ${kv("Status Vivensis", e.status_vivensis)}${kv("ID VSM", e.id_vsm)}
+          ${kv("Status VSM", e.status_vivensis)}${kv("ID VSM", e.id_vsm)}
         </dl></div>
 
       ${capilaridadeVSM(e)}

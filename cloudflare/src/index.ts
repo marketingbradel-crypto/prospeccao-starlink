@@ -320,11 +320,26 @@ function montarEmpresa(data: Row, novo = true): Row {
     e.pendencia_cadastro_obs = obs;
   }
 
+  // Status Vivensis (pendencia_vsm) e read-only (fora dos CAMPOS_*): o consolidado
+  // Oficial o entrega via side-channel pendencia_vsm_src (col BM) para leads de
+  // formulario. Valor nao-vazio materializa; vazio nunca apaga (autoridade = import).
+  if ("pendencia_vsm_src" in data && !estaVazio(data.pendencia_vsm_src)) {
+    e.pendencia_vsm = limpar(data.pendencia_vsm_src);
+  }
+
   if (novo) {
     if (!e.status) e.status = "Aguardando contato";
     // Sem default de canal: a taxonomia (Varejo/Alaide/Bradel/Outro meio) é sobre
     // o canal de compra, não derivável do import — fica em branco até ser escolhido.
-    if (!e.status_vivensis) e.status_vivensis = "Sem credenciamento";
+    // Status por ORIGEM (defaults; o import materializa o real):
+    //   Status VSM (status_vivensis): Formulario já veio de BF; VSM/Outros nascem
+    //   "Não cadastrado ainda" (VSM vira "Aprovado" no import da Capilaridade).
+    //   Status Vivensis (pendencia_vsm): Outros recebe a sentinela "Não cadastrado
+    //   Vivensis"; VSM/Formulario ficam em branco até o import (Capilaridade/BM).
+    if (!e.status_vivensis) e.status_vivensis = "Não cadastrado ainda";
+    if (classeOrigem(e.origem_contato) === "Outros" && estaVazio(e.pendencia_vsm)) {
+      e.pendencia_vsm = PENDENCIA_NAO_CAD;
+    }
     e.criado_em = agora();
     if (!e.data_lead) e.data_lead = hoje();
   }
@@ -697,25 +712,42 @@ const SQL_ORIGEM: Record<string, string> = {
     "NOT (UPPER(COALESCE(origem_contato,'')) LIKE 'VSM%') AND NOT (LOWER(COALESCE(origem_contato,'')) LIKE 'formul%')",
 };
 
-// STATUS VSM (aprovacao no portal) — aplicado SO aos leads de formulario no
-// Dashboard. Fonte: status_vivensis (import WFM = APROVADO/REPROVADO/PENDENTE;
-// valores legados Credenciada/Em credenciamento/Sem credenciamento). Regra
-// (decisao 2026-12-01): Aprovado = APROVADO ou Credenciada; Reprovado = REPROVADO;
-// Pendente = todo o resto (aguardando decisao: PENDENTE, Em/Sem credenciamento,
-// vazio) — assim cada lead de formulario cai em exatamente um balde.
-function classeStatusVsm(sv: any): "Aprovado" | "Reprovado" | "Pendente" {
-  const s = String(sv ?? "").trim().toUpperCase();
-  if (s.startsWith("APROV") || s === "CREDENCIADA") return "Aprovado";
-  if (s.startsWith("REPROV")) return "Reprovado";
-  return "Pendente";
+// STATUS VSM (aprovacao do parceiro no portal) — campo status_vivensis. Dominio
+// redefinido 2026-12-02: Aprovado / Reprovado / Impossibilitado de ser cadastrado /
+// Pendente / Não cadastrado ainda. O valor ja chega MATERIALIZADO pela origem
+// (Formulario=BF, VSM=Aprovado se na Capilaridade, Outros=Não cadastrado ainda —
+// ver imports e backfill 0030), entao o Dashboard apura cada ficha por este
+// classificador sobre a coluna, cobrindo TODAS as origens (nao so formulario).
+// Tambem normaliza o texto cru da coluna BF e valores legados (APROVADO/
+// Credenciada/Em credenciamento/"-"/vazio) para um dos 5 baldes.
+type StatusVsm = "Aprovado" | "Reprovado" | "Impossibilitado de ser cadastrado" | "Pendente" | "Não cadastrado ainda";
+function classeStatusVsm(sv: any): StatusVsm {
+  const s = String(sv ?? "").trim();
+  const u = s.toUpperCase();
+  if (u.startsWith("APROV") || u === "CREDENCIADA") return "Aprovado";
+  if (u.startsWith("REPROV")) return "Reprovado";
+  const n = L.norm(s); // sem acento, minusculo
+  if (n.includes("impossibilitado")) return "Impossibilitado de ser cadastrado";
+  if (n.includes("pendente")) return "Pendente";
+  return "Não cadastrado ainda"; // vazio, "-", "Sem/Em credenciamento", etc.
 }
 const SV_APROVADO = "(UPPER(COALESCE(status_vivensis,'')) LIKE 'APROV%' OR UPPER(COALESCE(status_vivensis,''))='CREDENCIADA')";
 const SV_REPROVADO = "UPPER(COALESCE(status_vivensis,'')) LIKE 'REPROV%'";
+const SV_IMPOSS = "LOWER(COALESCE(status_vivensis,'')) LIKE '%impossibilitado%'";
+const SV_PENDENTE = "LOWER(COALESCE(status_vivensis,'')) LIKE '%pendente%'";
+// Chaves em minusculo/sem acento (o chamador faz t.toLowerCase()). O balde
+// "Não cadastrado ainda" e o catch-all (nao casa nos outros quatro).
 const SQL_STATUS_VSM: Record<string, string> = {
   aprovado: SV_APROVADO,
   reprovado: SV_REPROVADO,
-  pendente: `NOT ${SV_APROVADO} AND NOT (${SV_REPROVADO})`,
+  impossibilitado: SV_IMPOSS,
+  pendente: SV_PENDENTE,
+  "nao cadastrado ainda": `NOT ${SV_APROVADO} AND NOT (${SV_REPROVADO}) AND NOT (${SV_IMPOSS}) AND NOT (${SV_PENDENTE})`,
 };
+
+// Status Vivensis (pendencia treino/contrato) — campo pendencia_vsm. Sentinela de
+// quem nao e VSM nem Formulario (origem "Outros"). Usada no bloco do Dashboard.
+const PENDENCIA_NAO_CAD = "Não cadastrado Vivensis";
 
 // Divide um valor de filtro multi-selecao (ex.: "VSM,Formulario") em tokens. Um
 // valor sem virgula vira uma lista de um item — 100% compativel com os filtros de
@@ -768,15 +800,12 @@ function construirWhere(q: Record<string, string | undefined>): { clause: string
     const frags = splitMulti(origem).map((t) => SQL_ORIGEM[t]).filter(Boolean);
     if (frags.length) where.push("(" + frags.join(" OR ") + ")");
   }
-  // Status VSM (aprovacao): EXCLUSIVO dos leads de formulario (regra do bloco), por
-  // isso embute a restricao de origem aqui. Multi-selecao -> OR entre os status.
+  // Status VSM (aprovacao): agora cobre TODAS as origens (o valor ja chega
+  // materializado pela origem). Multi-selecao -> OR entre os status.
   const statusVsm = limpar(q.status_vsm);
   if (statusVsm) {
-    const frags = splitMulti(statusVsm).map((t) => SQL_STATUS_VSM[t.toLowerCase()]).filter(Boolean);
-    if (frags.length) {
-      where.push("LOWER(COALESCE(origem_contato,'')) LIKE 'formul%'");
-      where.push("(" + frags.join(" OR ") + ")");
-    }
+    const frags = splitMulti(statusVsm).map((t) => SQL_STATUS_VSM[L.norm(t)]).filter(Boolean);
+    if (frags.length) where.push("(" + frags.join(" OR ") + ")");
   }
   const canal = limpar(q.canal);
   if (canal) { where.push("canal=?"); params.push(canal); }
@@ -2127,16 +2156,17 @@ app.get("/api/dashboard", async (c) => {
   const microrregioes = new Set<string>();
   let credenciados = 0, emNegociacao = 0, aguardando = 0, potenciais = 0, perdidos = 0;
   // Blocos do Dashboard: ORIGEM do lead (VSM/Formulario/Outros) e STATUS VSM
-  // (aprovacao) apurado SO sobre os de origem formulario.
+  // (aprovacao) apurado sobre TODAS as origens (valor materializado pela origem).
   let origemVsm = 0, origemForm = 0, origemOutros = 0;
-  let vsmAprovado = 0, vsmReprovado = 0, vsmPendente = 0;
+  let vsmAprovado = 0, vsmReprovado = 0, vsmImpossibilitado = 0, vsmPendente = 0, vsmNaoCad = 0;
   // Classificacao comercial: distribuicao por faixa de potencial e quem ja vendeu.
   const porFaixa: Record<string, number> = {};
   for (const f of L.FAIXAS_POTENCIAL) porFaixa[f] = 0;
   let semFaixa = 0, jaVenderam = 0;
-  // Pendencias VSM (Capilaridade): quem falta treinar / assinar contrato / sem pendencia.
-  // O valor combinado "Falta treinar e assinar contrato" soma nas duas pendencias.
-  let pendTreinar = 0, pendContrato = 0, semPendencia = 0;
+  // Status Vivensis (pendencia treino/contrato): falta treinar / assinar contrato /
+  // sem pendencia (o combinado "Falta treinar e assinar contrato" soma nas duas) +
+  // "Não cadastrado Vivensis" (sentinela das origens Outros).
+  let pendTreinar = 0, pendContrato = 0, semPendencia = 0, pendNaoCad = 0;
   // Evolucao no tempo: leads e credenciamentos por mes (YYYY-MM).
   const leadsPorMes: Record<string, number> = {};
   const credPorMes: Record<string, number> = {};
@@ -2153,16 +2183,17 @@ app.get("/api/dashboard", async (c) => {
     if (uf && ehVsm) porUfVsm[uf] = (porUfVsm[uf] ?? 0) + 1;
     const ehForm = String(r.origem_contato || "").trim().toLowerCase().startsWith("formul");
     if (uf && ehForm) porUfForm[uf] = (porUfForm[uf] ?? 0) + 1;
-    // Bloco "Origem dos leads". Para os de FORMULARIO, tambem apura o status de
-    // aprovacao no VSM (bloco "Status VSM") — so eles possuem esse acompanhamento.
+    // Bloco "Origem dos leads".
     if (ehVsm) origemVsm += 1;
-    else if (ehForm) {
-      origemForm += 1;
-      const cs = classeStatusVsm(r.status_vivensis);
-      if (cs === "Aprovado") vsmAprovado += 1;
-      else if (cs === "Reprovado") vsmReprovado += 1;
-      else vsmPendente += 1;
-    } else origemOutros += 1;
+    else if (ehForm) origemForm += 1;
+    else origemOutros += 1;
+    // Bloco "Status VSM" (aprovacao) — TODAS as origens; valor materializado.
+    const cs = classeStatusVsm(r.status_vivensis);
+    if (cs === "Aprovado") vsmAprovado += 1;
+    else if (cs === "Reprovado") vsmReprovado += 1;
+    else if (cs === "Impossibilitado de ser cadastrado") vsmImpossibilitado += 1;
+    else if (cs === "Pendente") vsmPendente += 1;
+    else vsmNaoCad += 1;
     const seg = r.segmento || "—";
     porSegmento[seg] = (porSegmento[seg] ?? 0) + 1;
     if (r.cidade) municipios.add(`${uf}|${primeiraCidade(r.cidade).toLowerCase()}`);
@@ -2182,9 +2213,12 @@ app.get("/api/dashboard", async (c) => {
 
     const pend = String(r.pendencia_vsm || "").trim().toLowerCase();
     if (pend) {
-      if (pend.includes("treinar")) pendTreinar += 1;
-      if (pend.includes("contrato")) pendContrato += 1;
-      if (pend === "sem pendência" || pend === "sem pendencia") semPendencia += 1;
+      if (pend.startsWith("nao cadastr") || pend.startsWith("não cadastr")) pendNaoCad += 1;
+      else {
+        if (pend.includes("treinar")) pendTreinar += 1;
+        if (pend.includes("contrato")) pendContrato += 1;
+        if (pend === "sem pendência" || pend === "sem pendencia") semPendencia += 1;
+      }
     }
 
     // Serie mensal: usa data_lead (cai para criado_em se ausente).
@@ -2262,9 +2296,12 @@ app.get("/api/dashboard", async (c) => {
     serie_mensal: serieMensal, tempos_funil: temposFunil,
     por_faixa: porFaixa, sem_faixa: semFaixa, ja_venderam: jaVenderam,
     pend_treinar: pendTreinar, pend_contrato: pendContrato, sem_pendencia: semPendencia,
-    // Blocos do Dashboard (origem e status VSM de aprovacao dos de formulario).
+    pend_nao_cadastrado: pendNaoCad,
+    // Blocos do Dashboard (origem e status VSM de aprovacao — todas as origens).
     origem_vsm: origemVsm, origem_formulario: origemForm, origem_outros: origemOutros,
-    vsm_aprovado: vsmAprovado, vsm_reprovado: vsmReprovado, vsm_pendente: vsmPendente,
+    vsm_aprovado: vsmAprovado, vsm_reprovado: vsmReprovado,
+    vsm_impossibilitado: vsmImpossibilitado, vsm_pendente: vsmPendente,
+    vsm_nao_cadastrado: vsmNaoCad,
     cobertura_vsm: coberturaVsm, universo_vsm_total: universoVsmTotal,
     mapeadas_vsm_total: mapeadasVsmTotal,
   });
@@ -3338,12 +3375,19 @@ function linhaParaEmpresa(d: Row): Row {
   // Canal informado no formulario ("Como conheceu..."). So usado como ULTIMO
   // criterio da origem, quando nao ha sinal estrutural (CIDADE SEDE / ID VSM).
   let comoConheceu = "";
+  // Colunas do consolidado Oficial usadas SO para leads de FORMULARIO (materializadas
+  // depois de derivar a origem): BM "Pendência Treino/Contrato" -> Status Vivensis
+  // (pendencia_vsm); BF "Status Vivensis (auto)" -> Status VSM (status_vivensis).
+  let bmPendencia = "", bfStatusVsm = "";
   for (const [k, v] of Object.entries(d)) {
     const key = (k || "").trim().toLowerCase();
     if (key === "número" || key === "numero") { numero = String(v ?? "").trim(); continue; }
     if (key === "complemento") { complemento = String(v ?? "").trim(); continue; }
     if (key === "cidade sede") { cidadeSede = String(v ?? "").trim(); continue; }
     if (key === "como conheceu a oportunidade de credenciamento?") { comoConheceu = String(v ?? "").trim(); continue; }
+    const nk = L.norm(key);
+    if (nk === "pendencia treino/contrato") { bmPendencia = String(v ?? "").trim(); continue; }   // BM
+    if (nk === "status vivensis (auto)") { bfStatusVsm = String(v ?? "").trim(); continue; }        // BF
     // Coluna BC do arquivo-mestre ("Situacao do cadastro (auto)") -> pendencia
     // cadastral (campo interno; classificado em montarEmpresa). Tratada a parte:
     // e read-only e NAO passa pelo merge normal (refresh autoritativo no import).
@@ -3375,6 +3419,15 @@ function linhaParaEmpresa(d: Row): Row {
   else origem = normalizarOrigem(comoConheceu) || normalizarOrigem(out.origem_contato);
   if (origem) out.origem_contato = origem;
   else if (out.origem_contato != null) delete out.origem_contato; // texto não reconhecido não entra
+
+  // Status por origem — SO materializa os de FORMULARIO (BM/BF do consolidado).
+  // VSM vem da Capilaridade (importarVivensis); Outros recebe sentinela no
+  // montarEmpresa. status_vivensis (Status VSM) sempre materializa (vazio/"-" ->
+  // "Não cadastrado ainda"); pendencia_vsm (Status Vivensis) so quando BM tem valor.
+  if (origem === "Formulário") {
+    out.status_vivensis = classeStatusVsm(bfStatusVsm);
+    if (bmPendencia) out.pendencia_vsm_src = bmPendencia;
+  }
   return out;
 }
 
@@ -3627,6 +3680,21 @@ function melhorCandidatoScore(s: IndiceScore, data: Row): { ficha: Row; pont: Po
   return best;
 }
 
+// Registra no historico de contatos uma mudanca AUTOMATICA de origem feita pela
+// conciliacao do import: um lead de origem "Outros" reconhecido com alta confianca
+// (chave decisiva: CNPJ / ID VSM / nome+UF+cidade) como parceiro do VSM ou do
+// Formulario. Fica como rastro visivel na ficha (autor = sistema). Regra 2026-12-02:
+// quando NAO ha certeza (candidato fraco), o import NAO funde — cria a ficha e
+// enfileira o par na Conciliacao (melhorCandidatoScore), entao aqui so chegam os
+// casos de alta confianca.
+async function registrarMudancaOrigem(db: D1Database, empresaId: number, de: string, para: string): Promise<void> {
+  const deTxt = de || "(sem origem)";
+  const resumo = `Origem alterada automaticamente de "${deTxt}" para "${para}" — parceiro reconhecido no ${para} durante a sincronização da planilha oficial (dados coincidentes, alta confiança).`;
+  await db.prepare(
+    "INSERT INTO contatos (empresa_id,data,tipo,responsavel,resumo,criado_em,criado_por) VALUES (?,?,?,?,?,?,?)"
+  ).bind(empresaId, hoje(), "Sistema", "sistema", resumo, agora(), "sistema").run();
+}
+
 // Nucleo do import em massa: trava anti-duplicata em 3 camadas (banco por
 // CNPJ/ID VSM/nome+UF+cidade; dedup dentro do proprio lote) + merge
 // nao-destrutivo (so preenche campo vazio; celula vazia nunca apaga dado).
@@ -3660,6 +3728,7 @@ async function importarRegistros(db: D1Database, registros: Row[]): Promise<Resu
       if (dup) {
         const atual = await db.prepare("SELECT * FROM empresas WHERE id=?").bind(dup).first<Row>();
         const e = montarEmpresa(data, false);
+        const origemAntes = String(atual?.origem_contato ?? "");
         // ID VSM e imutavel depois de definido.
         if (atual && String(atual.id_vsm ?? "").trim() !== "") e.id_vsm = atual.id_vsm;
         // Merge por CLASSE de campo: a planilha oficial sobrescreve o CADASTRAL
@@ -3697,9 +3766,27 @@ async function importarRegistros(db: D1Database, registros: Row[]): Promise<Resu
             if (estaVazio(e[k]) || (atual && String(atual[k] ?? "") === String(e[k] ?? ""))) delete e[k];
             continue;
           }
+          // Status VSM (status_vivensis) e Status Vivensis (pendencia_vsm) vindos do
+          // consolidado para leads de FORMULARIO: AUTORITATIVOS (refrescam BF/BM).
+          // Valor novo nao-vazio sobrescreve; vazio/igual nunca reescreve. Só chegam
+          // preenchidos quando a linha e de formulario (ver linhaParaEmpresa).
+          if (k === "status_vivensis" || k === "pendencia_vsm") {
+            if (estaVazio(e[k]) || (atual && String(atual[k] ?? "") === String(e[k] ?? ""))) delete e[k];
+            continue;
+          }
           // Demais campos (comercial/status/datas/responsavel): nao-destrutivo.
           if (estaVazio(e[k]) || (atual && !estaVazio(atual[k]))) delete e[k];
         }
+        // Origem reconciliada: quando um lead "Outros" vira Formulário/VSM, limpa a
+        // sentinela de pendencia ("Não cadastrado Vivensis") que so vale para Outros.
+        const origemDepois = ("origem_contato" in e) ? String(e.origem_contato ?? "") : origemAntes;
+        if (classeOrigem(origemDepois) !== "Outros" && !("pendencia_vsm" in e)
+            && String(atual?.pendencia_vsm ?? "") === PENDENCIA_NAO_CAD) {
+          e.pendencia_vsm = "";
+        }
+        const reSourced = origemAntes !== origemDepois
+          && classeOrigem(origemAntes) === "Outros"
+          && (origemDepois === "Formulário" || origemDepois === "VSM");
         // Se cidade/UF foram sobrescritas pela planilha, a microrregiao derivada
         // acompanha (senao ficaria presa ao municipio antigo).
         if ("cidade" in e || "uf" in e) {
@@ -3712,6 +3799,7 @@ async function importarRegistros(db: D1Database, registros: Row[]): Promise<Resu
           e.atualizado_em = agora();
           await atualizarEmpresa(db, dup, e);
           const cn = soDigitos(e.cnpj); if (cn) idx.cnpj.set(cn, dup); // ficha pode ter ganho CNPJ
+          if (reSourced) await registrarMudancaOrigem(db, dup, origemAntes, origemDepois);
           atualizados += 1;
         } else {
           ignorados += 1; // ja completa, nada a preencher
@@ -3855,31 +3943,29 @@ async function importarVivensis(db: D1Database, buf: ArrayBuffer): Promise<Resul
       if (!empresa) { ignorados += 1; continue; }
       const venderam = toInt(r["Parceiros que Venderam"]);
       const vendas = toInt(r["Vendas Concluídas"]);
+      const matchData = { id_vsm: r["ID Parceiro"], razao_social: empresa, uf: r["UF"], cidade: r["Município"] };
       const sobrescreve: Row = {
         pendencia_vsm: limpar(r["Pendência Treino/Contrato"]),
         vendas_vsm: vendas,
         instalacoes_vsm: toInt(r["Instalações Executadas"]),
         ja_vendeu: (venderam > 0 || vendas > 0) ? 1 : 0,
       };
+      // STATUS VSM (aprovacao): parceiro que consta na Capilaridade E tem origem VSM
+      // -> "Aprovado" (regra 2026-12-02). NAO força Aprovado em ficha de Formulario
+      // (tem status proprio via BF) nem de Outros (nao e VSM).
+      const fid = acharFicha(matchData);
+      if (fid && classeOrigem(fichas.get(fid)?.origem_contato) === "VSM") {
+        sobrescreve.status_vivensis = "Aprovado";
+      }
       const lacuna: Row = { telefone_comercial: telParaArmazenar(String(r["Telefone"] ?? ""), false) };
-      const matchData = { id_vsm: r["ID Parceiro"], razao_social: empresa, uf: r["UF"], cidade: r["Município"] };
       contar(aplicar(matchData, sobrescreve, lacuna));
     } catch (ex: any) { erros.push(`Capilaridade: ${ex?.message ?? ex}`); }
   }
 
-  // 2) Status-cad parceiros-wfm. status_vivensis = Status (sobrescreve). Casa por
-  //    nome+cidade (o "Id" aqui NAO e o ID VSM, nao entra no match).
-  for (const r of aba("Status-cad parceiros-wfm")) {
-    try {
-      const razao = limpar(r["Razão Social"]);
-      if (!razao) { ignorados += 1; continue; }
-      const st = limpar(r["Status"]).toUpperCase();
-      const motivo = limpar(r["Motivo Reprovação"]);
-      const sv = st && motivo ? `${st} — ${motivo}` : st;
-      const matchData = { razao_social: razao, uf: r["Estado"], cidade: r["Cidade"] };
-      contar(aplicar(matchData, { status_vivensis: sv }));
-    } catch (ex: any) { erros.push(`Status-wfm: ${ex?.message ?? ex}`); }
-  }
+  // 2) Status-cad parceiros-wfm: APOSENTADA como fonte de status_vivensis (2026-12-02).
+  //    O Status VSM dos leads de formulario agora vem da coluna BF do consolidado
+  //    Oficial; o dos de VSM vem da Capilaridade (Aprovado). Esta aba nao e mais lida
+  //    para nao reintroduzir valores legados (APROVADO/REPROVADO...) fora do dominio.
 
   // 3) Instaladoras-wfm (ENRIQUECE, nao-destrutivo). Casa por CNPJ -> nome+cidade.
   for (const r of aba("Instaladoras-wfm")) {

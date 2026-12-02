@@ -28,15 +28,30 @@ export const STATUS = [
   "Sem retorno",
 ];
 
-// Status Vivensis (credenciamento no portal) — secundario, mantido da planilha
-export const STATUS_VIVENSIS = ["Sem credenciamento", "Em credenciamento", "Credenciada"];
+// STATUS VSM (aprovacao do parceiro no portal Vivensis) — campo status_vivensis.
+// Dominio redefinido em 2026-12-02 (decisao da usuaria). Resolvido pela ORIGEM:
+//   Formulario -> coluna BF ("Status Vivensis (auto)") do consolidado Oficial;
+//   VSM        -> "Aprovado" quando consta na Capilaridade-vsm;
+//   Outros     -> "Não cadastrado ainda".
+// (valores legados "Sem/Em credenciamento"/"Credenciada"/"APROVADO" sao
+// normalizados para este dominio no backfill 0030 e nos imports.)
+export const STATUS_VIVENSIS = [
+  "Aprovado",
+  "Reprovado",
+  "Impossibilitado de ser cadastrado",
+  "Pendente",
+  "Não cadastrado ainda",
+];
 
-// Pendencia de treino/contrato (planilha Capilaridade-vsm, coluna I). Somente leitura.
+// STATUS VIVENSIS (pendencia de treino/contrato) — campo pendencia_vsm. Resolvido
+// pela ORIGEM: VSM -> Capilaridade-vsm col I; Formulario -> consolidado Oficial
+// Sheet1 col BM (mesmo dominio); Outros -> "Não cadastrado Vivensis" (sentinela).
 export const PENDENCIAS_VSM = [
   "Sem pendência",
   "Falta assinar contrato",
   "Falta treinar",
   "Falta treinar e assinar contrato",
+  "Não cadastrado Vivensis",
 ];
 
 // --------------------------------------------------------------------------
