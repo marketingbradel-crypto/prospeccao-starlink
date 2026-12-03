@@ -131,6 +131,42 @@ function Invoke-WithRetry {
   }
 }
 
+# Executa um scriptblock com TIMEOUT rigido. Motivo: a varredura da pasta de rede
+# (Get-ChildItem sobre SMB) pode PENDURAR indefinidamente quando a tarefa agendada
+# roda com a sessao bloqueada/ociosa — foi a causa das execucoes 9h/13h/17h "nao
+# rodarem" (travavam ANTES do log "Varredura" e seguravam o proximo gatilho ate o
+# limite de 1h).
+#
+# Roda o bloco num RUNSPACE proprio (outra thread, MESMO processo) e espera no
+# maximo $TimeoutSec. No timeout, ABANDONA o runspace: NAO chama Stop()/Dispose()
+# porque uma thread presa em I/O NATIVO de SMB nao responde ao cancelamento e esses
+# metodos tambem pendurariam (foi exatamente onde Start-Job/Stop-Job travou numa
+# tentativa anterior). A thread orfa morre quando o processo encerra (segundos
+# depois); guardamos a referencia para o GC nao finaliza-la (finalizar bloquearia).
+# NAO usa processo-filho: evita o custo de spawn por chamada e o erro 0xC0000142
+# (DLL init) ao criar processos em sessao nao-interativa. O bloco e auto-contido
+# (so enxerga os -ArgumentList e tipos .NET — nenhuma funcao/var deste script).
+function Invoke-ComTimeout {
+  param([scriptblock]$Acao, [int]$TimeoutSec = 90, [object[]]$ArgumentList = @())
+  $ps = [System.Management.Automation.PowerShell]::Create()
+  $null = $ps.AddScript($Acao.ToString())
+  foreach ($a in $ArgumentList) { $null = $ps.AddArgument($a) }
+  $handle = $ps.BeginInvoke()
+  if ($handle.AsyncWaitHandle.WaitOne([TimeSpan]::FromSeconds($TimeoutSec))) {
+    try {
+      # NAO desembrulhar via .BaseObject: as note-properties de um PSCustomObject
+      # vivem no wrapper PSObject, nao no BaseObject (extrai-lo zera as propriedades).
+      $arr = @($ps.EndInvoke($handle))
+      if ($arr.Count -eq 1) { return $arr[0] }
+      return $arr
+    } finally { try { $ps.Dispose() } catch {} }
+  }
+  # Timeout: abandona o runspace (ver cabecalho) e guarda a referencia viva.
+  if (-not $script:RunspacesAbandonados) { $script:RunspacesAbandonados = New-Object System.Collections.ArrayList }
+  [void]$script:RunspacesAbandonados.Add($ps)
+  throw [System.TimeoutException]::new("Operacao de rede excedeu ${TimeoutSec}s (conexao SMB travada?).")
+}
+
 function Post-Run {
   # Registra uma execucao SEM arquivo (falha / sem alteracao). Nunca lanca:
   # o monitoramento nao pode derrubar o agente nem o sistema (§6).
@@ -237,7 +273,12 @@ if (-not $cfg.Token) {
 #    estado preservado, saida limpa (Agendador re-tenta). §6
 $pasta = $null
 foreach ($cand in @($cfg.PastaOrigem, $cfg.PastaFallback)) {
-  if ($cand -and (Test-Path -LiteralPath $cand)) { $pasta = $cand; break }
+  if (-not $cand) { continue }
+  # Test-Path tambem sob timeout: numa conexao SMB travada ele pendura igual.
+  $existe = $false
+  try { $existe = [bool](Invoke-ComTimeout -TimeoutSec 30 -ArgumentList @($cand) -Acao { param($p) Test-Path -LiteralPath $p }) }
+  catch { Write-Log "Checagem de '$cand' excedeu o timeout (rede travada?): $($_.Exception.Message)" 'WARN' }
+  if ($existe) { $pasta = $cand; break }
 }
 if (-not $pasta) {
   $msg = "Pasta de rede indisponivel (tentei: $($cfg.PastaOrigem) e $($cfg.PastaFallback))."
@@ -251,15 +292,40 @@ $estadoAnterior = Load-State
 $estadoNovo = @{}
 $novos = 0; $modificados = 0; $inalterados = 0
 
-# 2) Varredura recursiva preservando a estrutura. Hash so do que mudou (incremental).
+# 2) Varredura. A RAIZ (onde vivem os arquivos oficiais) e lida primeiro, barato e
+#    SOB TIMEOUT. O censo recursivo das subpastas (ex.: BKP\, Backups\) e
+#    BEST-EFFORT, tambem sob timeout: se a rede travar, desiste das subpastas (a
+#    contagem fica parcial, logado abaixo) mas os oficiais da raiz garantem a
+#    importacao. Assim um SMB pendurado nunca segura o agente por 1h — era a causa
+#    das execucoes agendadas "nao rodarem". As subpastas so alimentam contadores
+#    informativos (nenhum arquivo delas e enviado).
 try {
-  $arquivos = Get-ChildItem -LiteralPath $pasta -Recurse -File -Force -ErrorAction Stop
+  $raiz = @(Invoke-ComTimeout -TimeoutSec 60 -ArgumentList @($pasta) -Acao {
+    param($p)
+    Get-ChildItem -LiteralPath $p -File -Force -ErrorAction Stop |
+      ForEach-Object { [PSCustomObject]@{ Name = $_.Name; FullName = $_.FullName; Length = $_.Length; LastWriteTimeUtc = $_.LastWriteTimeUtc } }
+  })
 } catch {
-  $msg = "Falha ao ler a pasta: $($_.Exception.Message)"
+  $msg = "Falha/timeout ao ler a raiz da pasta: $($_.Exception.Message)"
   Write-Log $msg 'ERROR'
   Post-Run @{ origem = $Origem; status = 'falha'; mensagem = $msg }
   exit 1
 }
+$censoParcial = $false
+$subs = @()
+try {
+  $subs = @(Invoke-ComTimeout -TimeoutSec 90 -ArgumentList @($pasta) -Acao {
+    param($p)
+    foreach ($d in (Get-ChildItem -LiteralPath $p -Directory -Force -ErrorAction Stop)) {
+      Get-ChildItem -LiteralPath $d.FullName -Recurse -File -Force -ErrorAction SilentlyContinue |
+        ForEach-Object { [PSCustomObject]@{ Name = $_.Name; FullName = $_.FullName; Length = $_.Length; LastWriteTimeUtc = $_.LastWriteTimeUtc } }
+    }
+  })
+} catch {
+  $censoParcial = $true
+  Write-Log "Censo das subpastas excedeu o timeout/falhou ($($_.Exception.Message)); seguindo so com a raiz. Os oficiais estao na raiz, entao a IMPORTACAO nao e afetada (so os contadores ficam parciais)." 'WARN'
+}
+$arquivos = @($raiz) + @($subs)
 
 $prefixo = $pasta.TrimEnd('\') + '\'
 foreach ($a in $arquivos) {
@@ -282,6 +348,15 @@ foreach ($a in $arquivos) {
   else { $inalterados++ }
   $estadoNovo[$rel] = [ordered]@{ size = $size; mtime = $mtime; sha256 = $hash }
 }
+# Censo parcial (subpastas puladas por timeout): preserva o estado anterior das
+# chaves de SUBPASTA que nao foram varridas, para nao marca-las como "removidas"
+# nem perder seus hashes (serao reavaliadas num ciclo com a rede saudavel). A raiz
+# e sempre varrida, entao remocoes de arquivo na raiz continuam sendo detectadas.
+if ($censoParcial) {
+  foreach ($k in @($estadoAnterior.Keys)) {
+    if (($k -match '\\') -and (-not $estadoNovo.ContainsKey($k))) { $estadoNovo[$k] = $estadoAnterior[$k] }
+  }
+}
 # Removidos: estavam no estado anterior e nao aparecem agora.
 $removidos = @($estadoAnterior.Keys | Where-Object { -not $estadoNovo.ContainsKey($_) }).Count
 $encontrados = $estadoNovo.Count
@@ -290,8 +365,9 @@ $counts = @{
   arquivos_encontrados = $encontrados; novos = $novos; modificados = $modificados
   removidos = $removidos; inalterados = $inalterados
 }
-Write-Log ("Varredura: {0} arquivos | novos={1} modificados={2} removidos={3} inalterados={4}" -f `
-    $encontrados, $novos, $modificados, $removidos, $inalterados)
+Write-Log ("Varredura: {0} arquivos | novos={1} modificados={2} removidos={3} inalterados={4}{5}" -f `
+    $encontrados, $novos, $modificados, $removidos, $inalterados, $(if ($censoParcial) { ' (censo PARCIAL: subpastas puladas por timeout)' } else { '' }))
+if ($censoParcial) { $counts.censo_parcial = 1 }
 
 # 3) Arquivos OFICIAIS: envia cada um que mudou (hash != ultimo enviado). Casa
 #    SOMENTE o arquivo na RAIZ da pasta (Find-OficialKey ignora homonimos em
