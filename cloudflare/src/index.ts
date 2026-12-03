@@ -2174,6 +2174,12 @@ app.get("/api/dashboard", async (c) => {
   const porUfForm: Record<string, number> = {};
   for (const u of L.UFS) porUfForm[u] = 0;
   const porSegmento: Record<string, number> = {};
+  // Vendas (soma de vendas_vsm) por estado e por consultor. Consultores: so os de
+  // L.EQUIPE_VENDAS (os demais responsaveis entram no total, mas nao neste recorte).
+  const vendasPorUf: Record<string, number> = {};
+  for (const u of L.UFS) vendasPorUf[u] = 0;
+  const vendasPorConsultor: Record<string, number> = {};
+  for (const n of L.EQUIPE_VENDAS) vendasPorConsultor[n] = 0;
   const municipios = new Set<string>();
   const microrregioes = new Set<string>();
   let credenciados = 0, emNegociacao = 0, aguardando = 0, potenciais = 0, perdidos = 0;
@@ -2220,6 +2226,13 @@ app.get("/api/dashboard", async (c) => {
     else vsmNaoCad += 1;
     const seg = r.segmento || "—";
     porSegmento[seg] = (porSegmento[seg] ?? 0) + 1;
+    // Vendas por estado / consultor (soma do nº de vendas do portal VSM).
+    const nVendas = Number(r.vendas_vsm) || 0;
+    if (nVendas > 0) {
+      if (uf) vendasPorUf[uf] = (vendasPorUf[uf] ?? 0) + nVendas;
+      const resp = String(r.responsavel || "").trim();
+      if (resp in vendasPorConsultor) vendasPorConsultor[resp] += nVendas;
+    }
     if (r.cidade) municipios.add(`${uf}|${primeiraCidade(r.cidade).toLowerCase()}`);
     if (r.microrregiao) microrregioes.add(`${uf}|${r.microrregiao}`);
     // Buckets do funil por NOME do status (nao por cor — a cor virou so visual em
@@ -2331,6 +2344,7 @@ app.get("/api/dashboard", async (c) => {
     vsm_nao_cadastrado: vsmNaoCad,
     cobertura_vsm: coberturaVsm, universo_vsm_total: universoVsmTotal,
     mapeadas_vsm_total: mapeadasVsmTotal,
+    vendas_por_uf: vendasPorUf, vendas_por_consultor: vendasPorConsultor,
   });
 });
 

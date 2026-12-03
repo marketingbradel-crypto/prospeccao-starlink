@@ -116,6 +116,9 @@ export const RESPONSAVEIS = ["Leandro", "Ronaldo", "Luis Carlos", "Mateus", "Sun
 // empresas.responsavel. O painel ROTA soma os credenciamentos (id_vsm atribuido)
 // destes 5 na janela da operacao; a meta coletiva = len * META_DIA_CONSULTOR * dias.
 export const EQUIPE_ROTA = ["Ronaldo", "Leandro", "Mateus", "Luis Carlos", "Marcio Daniel"];
+// Consultores considerados nos quadros "Venda por consultor" do Dashboard. Sao
+// valores de empresas.responsavel; soma de vendas_vsm da carteira de cada um.
+export const EQUIPE_VENDAS = ["Leandro", "Ronaldo", "Luis Carlos", "Mateus", "Sunamita"];
 // Meta diaria de credenciamentos por consultor (individual). Coletiva = 5 x isto.
 export const META_DIA_CONSULTOR = 5;
 
