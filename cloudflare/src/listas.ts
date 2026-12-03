@@ -154,6 +154,18 @@ export const PERCURSOS_ROTA: Record<string, { semana1: PercursoSemana; semana2: 
 // creditar o credenciamento a quem foi a campo naquela cidade, sobrepondo-se a
 // carteira (empresas.responsavel); cidade fora de qualquer percurso cai no
 // fallback de carteira (ver /api/rota).
+// Apelidos/grafias variantes de cidades de percurso -> consultor dono. Resolve
+// credenciamentos cuja cidade veio escrita diferente da forma canonica do percurso
+// (abreviada, sem conectivo "do/de", etc.), que de outra forma cairiam na fila de
+// pendencias. Chave = cidade normalizada (sem acento/espaco/pontuacao).
+//   - "São Félix do Xingu" (Mateus): no formulario aparece como "SÃO FELIX XINGU"
+//     (sem o "do") e "SAO FELIX" (abreviado). No contexto desta operacao (PA),
+//     "São Félix" isolado = São Félix do Xingu.
+const APELIDOS_PERCURSO: Record<string, string> = {
+  saofelixxingu: "Mateus",
+  saofelix: "Mateus",
+};
+
 let _cidadePercursoIdx: Record<string, string> | null = null;
 function cidadePercursoIdx(): Record<string, string> {
   if (_cidadePercursoIdx) return _cidadePercursoIdx;
@@ -166,6 +178,9 @@ function cidadePercursoIdx(): Record<string, string> {
         if (k && !m[k]) m[k] = consultor; // primeiro vence (nao ha cidade repetida entre percursos)
       }
     }
+  }
+  for (const [k, consultor] of Object.entries(APELIDOS_PERCURSO)) {
+    if (k && !m[k]) m[k] = consultor; // apelidos nao sobrescrevem cidade real
   }
   _cidadePercursoIdx = m;
   return m;
