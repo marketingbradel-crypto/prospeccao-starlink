@@ -327,6 +327,17 @@ function montarEmpresa(data: Row, novo = true): Row {
     e.pendencia_vsm = limpar(data.pendencia_vsm_src);
   }
 
+  // Status Vivensis (pendencia_vsm) por ORIGEM: Outros SEMPRE recebe a sentinela
+  // "Não cadastrado Vivensis". Reafirmada em todo write que traz a origem (não só na
+  // criação), desde que o import não tenha entregue um valor explícito — assim uma
+  // ficha que permanece Outros não fica com pendência "vazada" de outra fonte. Só age
+  // quando a origem está no payload (`novo` ou "origem_contato" in data); num update
+  // parcial sem origem, não toca em pendencia_vsm (evita falso-positivo em VSM/Form).
+  if ((novo || "origem_contato" in data)
+      && classeOrigem(e.origem_contato) === "Outros" && estaVazio(e.pendencia_vsm)) {
+    e.pendencia_vsm = PENDENCIA_NAO_CAD;
+  }
+
   if (novo) {
     if (!e.status) e.status = "Aguardando contato";
     // Sem default de canal: a taxonomia (Varejo/Alaide/Bradel/Outro meio) é sobre
@@ -334,12 +345,9 @@ function montarEmpresa(data: Row, novo = true): Row {
     // Status por ORIGEM (defaults; o import materializa o real):
     //   Status VSM (status_vivensis): Formulario já veio de BF; VSM/Outros nascem
     //   "Não cadastrado ainda" (VSM vira "Aprovado" no import da Capilaridade).
-    //   Status Vivensis (pendencia_vsm): Outros recebe a sentinela "Não cadastrado
-    //   Vivensis"; VSM/Formulario ficam em branco até o import (Capilaridade/BM).
+    //   Status Vivensis (pendencia_vsm): Outros recebe a sentinela acima; VSM/
+    //   Formulario ficam em branco até o import (Capilaridade/BM).
     if (!e.status_vivensis) e.status_vivensis = "Não cadastrado ainda";
-    if (classeOrigem(e.origem_contato) === "Outros" && estaVazio(e.pendencia_vsm)) {
-      e.pendencia_vsm = PENDENCIA_NAO_CAD;
-    }
     e.criado_em = agora();
     if (!e.data_lead) e.data_lead = hoje();
   }
@@ -761,6 +769,11 @@ function splitMulti(v: any): string[] {
 // treinar e assinar contrato" -> exige as DUAS pendencias). Casa por trecho, igual
 // ao follow-up e as contagens do dashboard. Retorna null se o token nao for
 // reconhecido (o chamador cai para igualdade exata).
+// Rótulos completos do domínio Status Vivensis, normalizados — para o filtro casar
+// por igualdade exata quando o token é um rótulo inteiro (card/chip/drill), e não
+// por trecho. "Sem classificação" é tratada à parte (vazio) no construirWhere.
+const PENDENCIAS_VSM_SET = new Set(L.PENDENCIAS_VSM.map((p) => L.norm(p)));
+
 function fragPendencia(tok: string): string | null {
   const p = tok.toLowerCase();
   const temTreinar = p.includes("treinar");
@@ -820,17 +833,26 @@ function construirWhere(q: Record<string, string | undefined>): { clause: string
   if (prio) { where.push("prioridade=?"); params.push(prio); }
   const faixa = limpar(q.faixa);
   if (faixa) { where.push("faixa_potencial=?"); params.push(faixa); }
-  // Pendência (VSM) casa por PALAVRA-CHAVE, não igualdade exata — mesma regra do
-  // follow-up e das contagens do dashboard. Assim "Falta treinar" também traz
-  // "Falta treinar e assinar contrato" (que soma as duas pendências), e os três
-  // lugares devolvem o mesmo conjunto. Multi-selecao -> OR entre os tokens.
+  // Pendência (VSM) — baldes do Dashboard sao EXCLUSIVOS, entao o filtro casa por
+  // IGUALDADE EXATA no rótulo completo (ex.: "Falta treinar" traz só "Falta treinar",
+  // NÃO o combinado "Falta treinar e assinar contrato", que tem rótulo próprio). Assim
+  // card, drill e chip devolvem o mesmo conjunto que a contagem. "Sem classificação" =
+  // pendencia_vsm vazia. Tokens-palavra legados (treinar/contrato) caem no fallback
+  // por trecho. Multi-selecao -> OR entre os tokens.
   const pend = limpar(q.pendencia);
   if (pend) {
     const parts: string[] = [];
     for (const tok of splitMulti(pend)) {
-      const frag = fragPendencia(tok);
-      if (frag) parts.push(frag);
-      else { parts.push("pendencia_vsm=?"); params.push(tok); }
+      const tn = L.norm(tok);
+      if (tn === "sem classificacao") {
+        parts.push("(pendencia_vsm IS NULL OR TRIM(pendencia_vsm)='' OR lower(TRIM(pendencia_vsm))='sem classificação')");
+      } else if (PENDENCIAS_VSM_SET.has(tn)) {
+        parts.push("lower(TRIM(COALESCE(pendencia_vsm,'')))=?"); params.push(tok.trim().toLowerCase());
+      } else {
+        const frag = fragPendencia(tok);
+        if (frag) parts.push(frag);
+        else { parts.push("pendencia_vsm=?"); params.push(tok); }
+      }
     }
     if (parts.length) where.push("(" + parts.join(" OR ") + ")");
   }
@@ -2163,10 +2185,12 @@ app.get("/api/dashboard", async (c) => {
   const porFaixa: Record<string, number> = {};
   for (const f of L.FAIXAS_POTENCIAL) porFaixa[f] = 0;
   let semFaixa = 0, jaVenderam = 0;
-  // Status Vivensis (pendencia treino/contrato): falta treinar / assinar contrato /
-  // sem pendencia (o combinado "Falta treinar e assinar contrato" soma nas duas) +
-  // "Não cadastrado Vivensis" (sentinela das origens Outros).
-  let pendTreinar = 0, pendContrato = 0, semPendencia = 0, pendNaoCad = 0;
+  // Status Vivensis (pendencia treino/contrato) — baldes MUTUAMENTE EXCLUSIVOS, cada
+  // ficha conta uma unica vez (somam o total): Falta treinar / Falta assinar contrato /
+  // Falta treinar e assinar contrato / Sem pendencia / "Não cadastrado Vivensis"
+  // (sentinela das origens Outros) / Sem classificacao (pendencia_vsm vazia — ex.:
+  // Formulario cujo valor de BM ainda nao veio no sync).
+  let pendTreinar = 0, pendContrato = 0, pendTreinarContrato = 0, semPendencia = 0, pendNaoCad = 0, pendSemClass = 0;
   // Evolucao no tempo: leads e credenciamentos por mes (YYYY-MM).
   const leadsPorMes: Record<string, number> = {};
   const credPorMes: Record<string, number> = {};
@@ -2211,15 +2235,17 @@ app.get("/api/dashboard", async (c) => {
     if (fx && fx in porFaixa) porFaixa[fx] += 1; else semFaixa += 1;
     if (toBoolInt(r.ja_vendeu)) jaVenderam += 1;
 
+    // Baldes exclusivos (else-if): cada ficha cai em exatamente um. "Falta treinar e
+    // assinar contrato" tem balde proprio (nao e mais somada em treinar+contrato).
+    // Vazio/desconhecido -> "Sem classificacao" (nunca some da conta).
     const pend = String(r.pendencia_vsm || "").trim().toLowerCase();
-    if (pend) {
-      if (pend.startsWith("nao cadastr") || pend.startsWith("não cadastr")) pendNaoCad += 1;
-      else {
-        if (pend.includes("treinar")) pendTreinar += 1;
-        if (pend.includes("contrato")) pendContrato += 1;
-        if (pend === "sem pendência" || pend === "sem pendencia") semPendencia += 1;
-      }
-    }
+    if (!pend || pend === "sem classificação" || pend === "sem classificacao") pendSemClass += 1;
+    else if (pend.startsWith("nao cadastr") || pend.startsWith("não cadastr")) pendNaoCad += 1;
+    else if (pend.includes("treinar") && (pend.includes("contrato") || pend.includes("assinar"))) pendTreinarContrato += 1;
+    else if (pend.includes("treinar")) pendTreinar += 1;
+    else if (pend.includes("contrato") || pend.includes("assinar")) pendContrato += 1;
+    else if (pend.startsWith("sem pend")) semPendencia += 1;
+    else pendSemClass += 1;
 
     // Serie mensal: usa data_lead (cai para criado_em se ausente).
     const mLead = mesDe(r.data_lead) || mesDe(r.criado_em);
@@ -2295,8 +2321,9 @@ app.get("/api/dashboard", async (c) => {
     taxa_conversao: taxa, por_status: porStatus, por_uf: porUf, por_segmento: porSegmentoOrd,
     serie_mensal: serieMensal, tempos_funil: temposFunil,
     por_faixa: porFaixa, sem_faixa: semFaixa, ja_venderam: jaVenderam,
-    pend_treinar: pendTreinar, pend_contrato: pendContrato, sem_pendencia: semPendencia,
-    pend_nao_cadastrado: pendNaoCad,
+    pend_treinar: pendTreinar, pend_contrato: pendContrato,
+    pend_treinar_contrato: pendTreinarContrato, sem_pendencia: semPendencia,
+    pend_nao_cadastrado: pendNaoCad, pend_sem_classificacao: pendSemClass,
     // Blocos do Dashboard (origem e status VSM de aprovacao — todas as origens).
     origem_vsm: origemVsm, origem_formulario: origemForm, origem_outros: origemOutros,
     vsm_aprovado: vsmAprovado, vsm_reprovado: vsmReprovado,
@@ -3944,17 +3971,21 @@ async function importarVivensis(db: D1Database, buf: ArrayBuffer): Promise<Resul
       const venderam = toInt(r["Parceiros que Venderam"]);
       const vendas = toInt(r["Vendas Concluídas"]);
       const matchData = { id_vsm: r["ID Parceiro"], razao_social: empresa, uf: r["UF"], cidade: r["Município"] };
+      // Vendas/instalacoes sao fatos do VSM: enriquecem qualquer ficha que der match.
       const sobrescreve: Row = {
-        pendencia_vsm: limpar(r["Pendência Treino/Contrato"]),
         vendas_vsm: vendas,
         instalacoes_vsm: toInt(r["Instalações Executadas"]),
         ja_vendeu: (venderam > 0 || vendas > 0) ? 1 : 0,
       };
-      // STATUS VSM (aprovacao): parceiro que consta na Capilaridade E tem origem VSM
-      // -> "Aprovado" (regra 2026-12-02). NAO força Aprovado em ficha de Formulario
-      // (tem status proprio via BF) nem de Outros (nao e VSM).
+      // STATUS VSM (status_vivensis="Aprovado") E STATUS VIVENSIS (pendencia_vsm) da
+      // Capilaridade só valem para ficha de origem VSM (regra 2026-12-02). Em ficha de
+      // Formulário a pendência vem da coluna BM e o status de BF; em Outros vale a
+      // sentinela "Não cadastrado Vivensis" — por isso a Capilaridade NÃO sobrescreve
+      // esses dois campos nessas origens (senão um match por nome+cidade "vaza"
+      // pendência para um lead que não é do VSM).
       const fid = acharFicha(matchData);
       if (fid && classeOrigem(fichas.get(fid)?.origem_contato) === "VSM") {
+        sobrescreve.pendencia_vsm = limpar(r["Pendência Treino/Contrato"]);
         sobrescreve.status_vivensis = "Aprovado";
       }
       const lacuna: Row = { telefone_comercial: telParaArmazenar(String(r["Telefone"] ?? ""), false) };

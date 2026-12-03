@@ -1601,7 +1601,7 @@ const App = (() => {
     return `<div class="card wide pf-card"><div class="bd">
       <div class="pf-bar">
         ${grupo("Origem", "origem", [{ v: "VSM", t: "VSM", c: hexCor("azul") }, { v: "Formulario", t: "Formulário", c: "var(--brand2)" }, { v: "Outros", t: "Outros", c: "var(--muted)" }])}
-        ${grupo("Status Vivensis", "pendencia", [{ v: "treinar", t: "Falta treinar", c: hexCor("azul") }, { v: "contrato", t: "Falta assinar contrato", c: hexCor("laranja") }, { v: "sem pendência", t: "Sem pendência", c: hexCor("verde") }, { v: "Não cadastrado Vivensis", t: "Não cadastrado Vivensis", c: hexCor("cinza") }])}
+        ${grupo("Status Vivensis", "pendencia", [{ v: "Falta treinar", t: "Falta treinar", c: hexCor("azul") }, { v: "Falta assinar contrato", t: "Falta assinar contrato", c: hexCor("laranja") }, { v: "Falta treinar e assinar contrato", t: "Falta treinar e assinar contrato", c: hexCor("vermelho") }, { v: "Sem pendência", t: "Sem pendência", c: hexCor("verde") }, { v: "Não cadastrado Vivensis", t: "Não cadastrado Vivensis", c: hexCor("cinza") }, { v: "Sem classificação", t: "Sem classificação", c: hexCor("amarelo") }])}
         ${grupo("Status VSM", "status_vsm", [{ v: "aprovado", t: "Aprovado", c: hexCor("verde") }, { v: "reprovado", t: "Reprovado", c: hexCor("vermelho") }, { v: "impossibilitado", t: "Impossibilitado", c: hexCor("laranja") }, { v: "pendente", t: "Pendente", c: hexCor("amarelo") }, { v: "nao cadastrado ainda", t: "Não cadastrado ainda", c: hexCor("cinza") }])}
         ${grupo("Status comercial", "status", B.status.map(s => ({ v: s, t: s, c: hexCor(corStatus(s)) })))}
         ${grupo("Consultor", "responsavel", consultores)}
@@ -1640,10 +1640,12 @@ const App = (() => {
       cR(d.origem_outros || 0, "Outros", "origem", "Outros", "var(--muted)"),
     ].join("");
     const blocoVivensis = [
-      cR(d.pend_treinar || 0, "Falta treinar", "pendencia", "treinar", hexCor("azul")),
-      cR(d.pend_contrato || 0, "Falta assinar contrato", "pendencia", "contrato", hexCor("laranja")),
-      cR(d.sem_pendencia || 0, "Sem pendência", "pendencia", "sem pendência", hexCor("verde")),
+      cR(d.pend_treinar || 0, "Falta treinar", "pendencia", "Falta treinar", hexCor("azul")),
+      cR(d.pend_contrato || 0, "Falta assinar contrato", "pendencia", "Falta assinar contrato", hexCor("laranja")),
+      cR(d.pend_treinar_contrato || 0, "Falta treinar e assinar contrato", "pendencia", "Falta treinar e assinar contrato", hexCor("vermelho")),
+      cR(d.sem_pendencia || 0, "Sem pendência", "pendencia", "Sem pendência", hexCor("verde")),
       cR(d.pend_nao_cadastrado || 0, "Não cadastrado Vivensis", "pendencia", "Não cadastrado Vivensis", hexCor("cinza")),
+      cR(d.pend_sem_classificacao || 0, "Sem classificação", "pendencia", "Sem classificação", hexCor("amarelo")),
     ].join("");
     const blocoVsm = [
       cR(d.vsm_aprovado || 0, "Aprovado", "status_vsm", "aprovado", hexCor("verde")),
@@ -1666,8 +1668,8 @@ const App = (() => {
         <div class="card quad"><div class="hd"><h2>Origem dos leads${infoIco("De onde vêm os leads mapeados. VSM = portal Vivensis (origem VSM); Formulário = cadastro de credenciamento; Outros = prospecção, indicação e demais origens. Clique num card para ver os registros.", "Origem dos leads")}</h2></div><div class="bd">
           <div class="statgrid">${blocoOrigem}</div>
         </div></div>
-        <div class="card quad"><div class="hd"><h2>Status Vivensis${infoIco("Pendência de treino/contrato do parceiro. Origem VSM: lida da Capilaridade; origem Formulário: do consolidado Oficial (coluna BM). 'Sem pendência' = etapas concluídas; 'Não cadastrado Vivensis' = leads de outras origens (nem VSM nem Formulário). Clique para ver os registros.", "Status Vivensis")}</h2></div><div class="bd">
-          <div class="statgrid" style="grid-template-columns:repeat(4,1fr)">${blocoVivensis}</div>
+        <div class="card quad"><div class="hd"><h2>Status Vivensis${infoIco("Pendência de treino/contrato do parceiro. Origem VSM: lida da Capilaridade; origem Formulário: do consolidado Oficial (coluna BM). Cada ficha conta em um único balde (somam o total): 'Falta treinar', 'Falta assinar contrato' e 'Falta treinar e assinar contrato' são distintos; 'Sem pendência' = etapas concluídas; 'Não cadastrado Vivensis' = leads de outras origens (nem VSM nem Formulário); 'Sem classificação' = pendência ainda não conhecida (ex.: formulário aguardando o sync da coluna BM). Clique para ver os registros.", "Status Vivensis")}</h2></div><div class="bd">
+          <div class="statgrid" style="grid-template-columns:repeat(3,1fr)">${blocoVivensis}</div>
         </div></div>
         <div class="card quad"><div class="hd"><h2>Status VSM${infoIco("Situação de aprovação no VSM, por origem: Formulário = coluna BF do consolidado Oficial (Aprovado/Reprovado/Impossibilitado/Pendente/Não cadastrado ainda); VSM = Aprovado quando consta na Capilaridade; Outras origens = Não cadastrado ainda. Clique para ver os registros.", "Status VSM")}</h2></div><div class="bd">
           <div class="statgrid" style="grid-template-columns:repeat(5,1fr)">${blocoVsm}</div>

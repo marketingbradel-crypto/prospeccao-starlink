@@ -52,6 +52,10 @@ export const PENDENCIAS_VSM = [
   "Falta treinar",
   "Falta treinar e assinar contrato",
   "Não cadastrado Vivensis",
+  // Pendencia ainda nao conhecida (campo vazio) — ex.: lead de Formulario cujo valor
+  // da coluna BM ainda nao materializou no sync. Balde honesto no Dashboard; some
+  // sozinho quando o valor real chega.
+  "Sem classificação",
 ];
 
 // --------------------------------------------------------------------------
