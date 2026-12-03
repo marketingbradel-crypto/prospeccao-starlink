@@ -1664,6 +1664,15 @@ const App = (() => {
     const vendaUf = (B.ufs.map(u => [u, (d.vendas_por_uf && d.vendas_por_uf[u]) || 0]))
       .filter(x => x[1] > 0).sort((a, b) => b[1] - a[1]);
     const vendaCons = Object.entries(d.vendas_por_consultor || {}).sort((a, b) => b[1] - a[1]);
+    // Cards de venda (mesmo visual dos quadros de resumo, mas NÃO clicáveis: o número
+    // é SOMA de vendas_vsm, não contagem de registros — não casaria com um drill).
+    const vCard = (v, label, color) =>
+      `<div class="stat"><div class="v"${color ? ` style="color:${color}"` : ""}>${v}</div><div class="l">${esc(label)}</div></div>`;
+    const blocoVendaUf = vendaUf.map(([uf, v]) => vCard(v, uf, hexCor("verde"))).join("");
+    const blocoVendaCons = vendaCons.map(([nome, v]) => vCard(v, nome, hexCor("azul"))).join("");
+    // Totais exibidos no cabeçalho de cada quadro (soma das vendas mostradas).
+    const totalVendaUf = vendaUf.reduce((s, x) => s + x[1], 0);
+    const totalVendaCons = vendaCons.reduce((s, x) => s + x[1], 0);
     const segData = Object.entries(d.por_segmento);
     const faixaData = (B.faixas_potencial || []).map(f => [f, (d.por_faixa && d.por_faixa[f]) || 0]);
     if (d.sem_faixa) faixaData.push(["Sem classificação", d.sem_faixa]);
@@ -1682,11 +1691,15 @@ const App = (() => {
         <div class="card quad"><div class="hd"><h2>Status comercial${infoIco("Distribuição dos parceiros nas etapas de acompanhamento comercial (Follow-up). Clique num card para ver os registros.", "Status comercial")}</h2></div><div class="bd">
           <div class="statgrid" style="grid-template-columns:repeat(5,1fr)">${blocoComercial}</div>
         </div></div>
+        <div class="card quad"><div class="hd"><h2>Venda por estado${infoIco("Soma das vendas Starlink concluídas (campo de vendas do portal VSM) das empresas de cada estado. Mostra só estados com ao menos uma venda, do maior para o menor.", "Venda por estado")}</h2><span class="hd-sum" style="color:${hexCor("verde")}"><small>total</small>${totalVendaUf}</span></div><div class="bd">
+          ${blocoVendaUf ? `<div class="statgrid" style="grid-template-columns:repeat(4,1fr)">${blocoVendaUf}</div>` : '<div class="empty">Nenhuma venda registrada ainda.</div>'}
+        </div></div>
+        <div class="card quad"><div class="hd"><h2>Venda por consultor${infoIco("Soma das vendas Starlink concluídas (portal VSM) das empresas da carteira de cada consultor (Leandro, Ronaldo, Luis Carlos, Mateus e Sunamita). Demais responsáveis não entram neste recorte.", "Venda por consultor")}</h2><span class="hd-sum" style="color:${hexCor("azul")}"><small>total</small>${totalVendaCons}</span></div><div class="bd">
+          ${blocoVendaCons ? `<div class="statgrid" style="grid-template-columns:repeat(5,1fr)">${blocoVendaCons}</div>` : '<div class="empty">Nenhuma venda registrada para estes consultores ainda.</div>'}
+        </div></div>
       </div>
       <div class="card"><div class="hd"><h2>Por status comercial${infoIco("Distribuição das empresas por etapa do funil comercial.", "Por status comercial")}</h2></div><div class="bd">${statusData.length ? chart(statusData, l => hexCor(corStatus(l))) : '<div class="empty">Sem dados.</div>'}</div></div>
       <div class="card"><div class="hd"><h2>Distribuição por estado</h2></div><div class="bd">${chart(ufData, () => "var(--accent)")}</div></div>
-      <div class="card"><div class="hd"><h2>Venda por estado${infoIco("Soma das vendas Starlink (campo de vendas do portal VSM) das empresas de cada estado. Mostra só estados com ao menos uma venda, do maior para o menor.", "Venda por estado")}</h2></div><div class="bd">${vendaUf.length ? chart(vendaUf, () => hexCor("verde")) : '<div class="empty">Nenhuma venda registrada ainda.</div>'}</div></div>
-      <div class="card"><div class="hd"><h2>Venda por consultor${infoIco("Soma das vendas Starlink (portal VSM) das empresas da carteira de cada consultor (Leandro, Ronaldo, Luis Carlos, Mateus e Sunamita). Demais responsáveis não entram neste recorte.", "Venda por consultor")}</h2></div><div class="bd">${vendaCons.some(x => x[1] > 0) ? chart(vendaCons, () => hexCor("azul")) : '<div class="empty">Nenhuma venda registrada para estes consultores ainda.</div>'}</div></div>
       <div class="card"><div class="hd"><h2>Cobertura VSM por estado${infoIco("Quanto do universo de revendas do portal Vivensis/VSM já está mapeado na base, por estado. Barra = mapeadas ÷ universo conhecido.", "Cobertura VSM")}</h2></div><div class="bd">
         ${chartCobertura(d.cobertura_vsm)}
         <div class="l" style="opacity:.7;margin-top:8px">${d.mapeadas_vsm_total || 0} de ${d.universo_vsm_total || 0} revendas do VSM mapeadas.</div>
