@@ -2794,7 +2794,7 @@ const App = (() => {
     { k: "hoje_list", tit: "Para hoje", cls: "fu-hoje", desc: "ação marcada para hoje" },
     { k: "proximas", tit: "Próximos 7 dias", cls: "fu-prox", desc: "ação agendada em breve" },
     { k: "futuras", tit: "Agendamentos futuros (+7 dias)", cls: "fu-fut", desc: "ação agendada para depois de 7 dias" },
-    { k: "parados", tit: "Parados", sub: "nunca contatados ou sem contato há 14+ dias", cls: "fu-parado", desc: "sem próxima ação marcada" },
+    { k: "parados", tit: "Parados", sub: "sem próxima ação agendada — agende o próximo passo", cls: "fu-parado", desc: "sem próxima ação marcada" },
   ];
 
   // Filtros do follow-up: um único handler, roteado pelo id do <select>.
@@ -2850,8 +2850,20 @@ const App = (() => {
     // estado dos filtros. As linhas vão num container separado (#fu-lista), que é
     // o único re-renderizado ao digitar na busca ou trocar um filtro — assim os
     // <select> não são reconstruídos e o campo de busca não perde foco/cursor.
-    box.innerHTML = fuToolbar(d) + `<div id="fu-lista"></div>`;
+    box.innerHTML = fuToolbar(d) + fuResumoLinha(d) + `<div id="fu-lista"></div>`;
     renderFollowUpRows();
+  }
+
+  // Linha de reconciliação: a base inteira (877) aparece aqui, junto do que está em
+  // acompanhamento e do que foi encerrado. base_total = em acompanhamento + encerrados.
+  function fuResumoLinha(d) {
+    const base = d.base_total ?? d.total;
+    const enc = d.encerrados || 0;
+    const carteira = !!(ME && ME.responsavel && !ME.perm_gerencial && !ME.admin);
+    return `<div class="fu-resumo" style="margin:2px 2px 12px;font-size:13px;opacity:.85">
+      <strong>${base}</strong> ${carteira ? "na sua carteira" : "na base"}
+      · <strong>${d.total}</strong> em acompanhamento
+      · <strong>${enc}</strong> encerrados <span style="opacity:.7">(não interessado / sem retorno)</span></div>`;
   }
 
   // Monta a barra de filtros a partir dos valores presentes no follow-up.

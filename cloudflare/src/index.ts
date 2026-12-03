@@ -2341,12 +2341,11 @@ app.get("/api/dashboard", async (c) => {
 //   hoje      — proxima acao marcada para hoje
 //   proximas  — proxima acao nos proximos 7 dias
 //   futuras   — proxima acao agendada para depois dos proximos 7 dias (+7 dias)
-//   parados   — sem proxima acao marcada e frios (sem contato ha 14+ dias)
+//   parados   — sem proxima acao agendada (todos; nunca contatados e mais frios no topo)
 // Campos usados ja existem na tabela empresas (proxima_acao, proxima_acao_data,
 // data_ultimo_contato). Nada de novo no schema.
 // --------------------------------------------------------------------------
 const STATUS_FOLLOWUP_FECHADO = new Set(["Não interessado", "Sem retorno"]);
-const FOLLOWUP_FRIO_DIAS = 14; // sem contato ha N dias (e sem acao marcada) => "parado"
 
 // Diferenca COM SINAL em dias entre duas datas "YYYY-MM-DD" (b - a). NaN se invalida.
 // (diasEntre existente zera negativos; aqui precisamos do sinal p/ detectar atraso.)
@@ -2376,8 +2375,10 @@ app.get("/api/follow-up", async (c) => {
   const { results } = await (carteira ? stmt.bind(carteira) : stmt).all<Row>();
 
   const vencidas: Row[] = [], hojeList: Row[] = [], proximas: Row[] = [], futuras: Row[] = [], parados: Row[] = [];
+  const baseTotal = (results ?? []).length; // universo no escopo (carteira ou base inteira)
+  let encerrados = 0;                        // Não interessado + Sem retorno (fora do radar de ação)
   for (const r of results ?? []) {
-    if (STATUS_FOLLOWUP_FECHADO.has(String(r.status || ""))) continue;
+    if (STATUS_FOLLOWUP_FECHADO.has(String(r.status || ""))) { encerrados += 1; continue; }
     const nome = r.nome_fantasia || r.razao_social || "(sem nome)";
     const pad = String(r.proxima_acao_data || "").slice(0, 10);
     const base: Row = {
@@ -2405,18 +2406,14 @@ app.get("/api/follow-up", async (c) => {
       else if (d <= 7) { base.dias_para = d; proximas.push(base); }
       else { base.dias_para = d; futuras.push(base); } // >7 dias: agendamento futuro (nao some do radar)
     } else {
-      // Sem acao marcada: entra em "parados" se nunca contatado ou frio (14+ dias sem contato).
+      // Sem próxima ação agendada -> "parados" (TODOS, para ninguém sumir do radar nem
+      // da conta). dias_sem_contato ordena: nunca contatados (null) e os mais frios no
+      // topo; recém-contatados caem ao fim. O corte de 14 dias virou só ordenação, não
+      // filtro — antes, um lead contatado há poucos dias e sem agenda desaparecia.
       const uc = base.data_ultimo_contato;
-      if (!uc) {
-        base.dias_sem_contato = null; // nunca contatado
-        parados.push(base);
-      } else {
-        const dsc = diasEntre(uc, hojeStr); // number | null (null = data futura/invalida)
-        if (dsc !== null && dsc >= FOLLOWUP_FRIO_DIAS) {
-          base.dias_sem_contato = dsc;
-          parados.push(base);
-        }
-      }
+      const dsc = uc ? diasEntre(uc, hojeStr) : null; // number | null (null = nunca/invalida)
+      base.dias_sem_contato = dsc;
+      parados.push(base);
     }
   }
 
@@ -2427,9 +2424,13 @@ app.get("/api/follow-up", async (c) => {
   parados.sort((a, b) => (b.dias_sem_contato ?? 9999) - (a.dias_sem_contato ?? 9999));
   hojeList.sort((a, b) => (peso[a.prioridade] ?? 3) - (peso[b.prioridade] ?? 3));
 
+  const emAcompanhamento = vencidas.length + hojeList.length + proximas.length + futuras.length + parados.length;
   return c.json({
     hoje: hojeStr,
-    total: vencidas.length + hojeList.length + proximas.length + futuras.length + parados.length,
+    total: emAcompanhamento,
+    // Reconciliacao com o Dashboard: base_total = universo no escopo; encerrados =
+    // Não interessado + Sem retorno (ocultos do radar). base_total = total + encerrados.
+    base_total: baseTotal, encerrados,
     vencidas, hoje_list: hojeList, proximas, futuras, parados,
     contagem: { vencidas: vencidas.length, hoje: hojeList.length, proximas: proximas.length, futuras: futuras.length, parados: parados.length },
   });
