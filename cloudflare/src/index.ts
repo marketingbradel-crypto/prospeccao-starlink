@@ -4617,6 +4617,14 @@ function diasUteisOperacao(inicio: string, n: number): string[] {
   }
   return dias;
 }
+// Dia de CREDITO na ROTA: um formulario carimbado no DOMINGO credita no proximo
+// dia util (segunda) — decisao da operacao (o que entra no fim de semana nao se
+// perde). Sabado conta como o proprio dia (a janela ja inclui sabado); os demais
+// dias creditam a si mesmos. Recebe/Devolve "YYYY-MM-DD".
+function diaCreditoRota(diaISO: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(diaISO)) return diaISO;
+  return diaDaSemanaBRT(diaISO) === 0 ? somaDias(diaISO, 1) : diaISO;
+}
 
 // GET /api/rota — tudo pronto para o painel: config, agregados gerais, por
 // consultor, por dia e a fila de pendencias. Le a tabela ja povoada pelo sync
@@ -4660,7 +4668,10 @@ app.get("/api/rota", async (c) => {
   const pendentes: { id: number; dia: string; cidade: string; uf: string; nome: string; cnpj: string }[] = [];
 
   for (const r of logRows ?? []) {
-    const dia = String(r.dia ?? "").slice(0, 10);
+    // Dia de credito: domingo rola para a segunda seguinte (diaCreditoRota). Assim
+    // o form do fim de semana entra na janela/credito do proximo dia util, sem
+    // alterar o `dia` gravado (que segue sendo a data real do carimbo).
+    const dia = diaCreditoRota(String(r.dia ?? "").slice(0, 10));
     const naJanela = diaSet.has(dia);
     // Pendente de conferencia: entra na fila (so os da janela), nunca no credito.
     if (Number(r.pendente) === 1) {
