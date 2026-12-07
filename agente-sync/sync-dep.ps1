@@ -292,13 +292,13 @@ $estadoAnterior = Load-State
 $estadoNovo = @{}
 $novos = 0; $modificados = 0; $inalterados = 0
 
-# 2) Varredura. A RAIZ (onde vivem os arquivos oficiais) e lida primeiro, barato e
-#    SOB TIMEOUT. O censo recursivo das subpastas (ex.: BKP\, Backups\) e
-#    BEST-EFFORT, tambem sob timeout: se a rede travar, desiste das subpastas (a
-#    contagem fica parcial, logado abaixo) mas os oficiais da raiz garantem a
-#    importacao. Assim um SMB pendurado nunca segura o agente por 1h — era a causa
-#    das execucoes agendadas "nao rodarem". As subpastas so alimentam contadores
-#    informativos (nenhum arquivo delas e enviado).
+# 2) Varredura. So a RAIZ (onde vivem os arquivos oficiais) e lida — barato e SOB
+#    TIMEOUT. O censo RECURSIVO das subpastas foi REMOVIDO de proposito: ele varria
+#    centenas de arquivos sobre SMB so para preencher contadores INFORMATIVOS
+#    (nenhum arquivo de subpasta e enviado) e era a etapa que travava/estourava o
+#    tempo quando o SMB ficava lento (as execucoes 9h/13h/17h "nao rodavam": o
+#    processo pendurava na varredura e nem o watchdog derrubava limpo). Lendo so a
+#    raiz, o run passa de minutos para milissegundos e os oficiais seguem garantidos.
 try {
   $raiz = @(Invoke-ComTimeout -TimeoutSec 60 -ArgumentList @($pasta) -Acao {
     param($p)
@@ -311,21 +311,7 @@ try {
   Post-Run @{ origem = $Origem; status = 'falha'; mensagem = $msg }
   exit 1
 }
-$censoParcial = $false
-$subs = @()
-try {
-  $subs = @(Invoke-ComTimeout -TimeoutSec 90 -ArgumentList @($pasta) -Acao {
-    param($p)
-    foreach ($d in (Get-ChildItem -LiteralPath $p -Directory -Force -ErrorAction Stop)) {
-      Get-ChildItem -LiteralPath $d.FullName -Recurse -File -Force -ErrorAction SilentlyContinue |
-        ForEach-Object { [PSCustomObject]@{ Name = $_.Name; FullName = $_.FullName; Length = $_.Length; LastWriteTimeUtc = $_.LastWriteTimeUtc } }
-    }
-  })
-} catch {
-  $censoParcial = $true
-  Write-Log "Censo das subpastas excedeu o timeout/falhou ($($_.Exception.Message)); seguindo so com a raiz. Os oficiais estao na raiz, entao a IMPORTACAO nao e afetada (so os contadores ficam parciais)." 'WARN'
-}
-$arquivos = @($raiz) + @($subs)
+$arquivos = @($raiz)
 
 $prefixo = $pasta.TrimEnd('\') + '\'
 foreach ($a in $arquivos) {
@@ -348,26 +334,25 @@ foreach ($a in $arquivos) {
   else { $inalterados++ }
   $estadoNovo[$rel] = [ordered]@{ size = $size; mtime = $mtime; sha256 = $hash }
 }
-# Censo parcial (subpastas puladas por timeout): preserva o estado anterior das
-# chaves de SUBPASTA que nao foram varridas, para nao marca-las como "removidas"
-# nem perder seus hashes (serao reavaliadas num ciclo com a rede saudavel). A raiz
-# e sempre varrida, entao remocoes de arquivo na raiz continuam sendo detectadas.
-if ($censoParcial) {
-  foreach ($k in @($estadoAnterior.Keys)) {
-    if (($k -match '\\') -and (-not $estadoNovo.ContainsKey($k))) { $estadoNovo[$k] = $estadoAnterior[$k] }
-  }
+# So a raiz e varrida. Chaves de SUBPASTA que sobraram no estado anterior (de quando
+# o censo recursivo existia) sao preservadas como estao — nao sao reavaliadas nem
+# marcadas como "removidas", evitando ruido nos contadores. So importam os oficiais
+# da raiz; as chaves de subpasta ficam inertes.
+foreach ($k in @($estadoAnterior.Keys)) {
+  if (($k -match '\\') -and (-not $estadoNovo.ContainsKey($k))) { $estadoNovo[$k] = $estadoAnterior[$k] }
 }
-# Removidos: estavam no estado anterior e nao aparecem agora.
-$removidos = @($estadoAnterior.Keys | Where-Object { -not $estadoNovo.ContainsKey($_) }).Count
-$encontrados = $estadoNovo.Count
+# Contadores escopados a RAIZ (unica coisa varrida agora): um arquivo da raiz que
+# estava no estado anterior e nao aparece mais. Chaves de subpasta (com '\') ficam
+# de fora — sao inertes e nao devem contar como encontradas nem removidas.
+$removidos = @($estadoAnterior.Keys | Where-Object { ($_ -notmatch '\\') -and (-not $estadoNovo.ContainsKey($_)) }).Count
+$encontrados = $novos + $modificados + $inalterados
 
 $counts = @{
   arquivos_encontrados = $encontrados; novos = $novos; modificados = $modificados
   removidos = $removidos; inalterados = $inalterados
 }
-Write-Log ("Varredura: {0} arquivos | novos={1} modificados={2} removidos={3} inalterados={4}{5}" -f `
-    $encontrados, $novos, $modificados, $removidos, $inalterados, $(if ($censoParcial) { ' (censo PARCIAL: subpastas puladas por timeout)' } else { '' }))
-if ($censoParcial) { $counts.censo_parcial = 1 }
+Write-Log ("Varredura (raiz): {0} arquivos | novos={1} modificados={2} removidos={3} inalterados={4}" -f `
+    $encontrados, $novos, $modificados, $removidos, $inalterados)
 
 # 3) Arquivos OFICIAIS: envia cada um que mudou (hash != ultimo enviado). Casa
 #    SOMENTE o arquivo na RAIZ da pasta (Find-OficialKey ignora homonimos em
